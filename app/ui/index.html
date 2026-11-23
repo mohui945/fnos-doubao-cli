@@ -348,7 +348,7 @@
           <div class="card-head"><h3>工作目录</h3></div>
           <p class="hint">豆包默认在此目录读写文件，终端打开时的当前目录也是它。</p>
           <div class="path-row">
-            <input type="text" id="wdInput" placeholder="/vol1" spellcheck="false">
+            <input type="text" id="wdInput" placeholder="/vol1" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off">
             <button class="btn" id="btnBrowse">浏览…</button>
           </div>
           <div class="chips" id="wdChips"></div>
@@ -740,6 +740,9 @@
 
   /* ---------------- 工作目录 ---------------- */
   function applyWorkdir(path) {
+    // 统一规范化，避免输入框被输入法/自动补全塞进异常字符（如 /vol13 这类不存在的卷）
+    path = String(path || '').trim().replace(/\/{2,}/g, '/');
+    if (path.length > 1) path = path.replace(/\/$/, '');
     if (!path) { toast('请填写工作目录', 'err'); return; }
     if (path.charAt(0) !== '/') { toast('工作目录必须是绝对路径', 'err'); return; }
     api('/api/settings', { method: 'POST', body: JSON.stringify({ workdir: path }) })
