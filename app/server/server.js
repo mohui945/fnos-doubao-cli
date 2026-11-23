@@ -469,6 +469,14 @@ function permissionMode() {
   return PERMISSION_MODES.includes(v) ? v : 'ask_risky';
 }
 
+// always_allow 时 CLI 仍按客户端下发的档位走沙箱，只有 --dangerously-bypass-approvals-and-sandbox
+// 才会请求不受限的网络与文件访问（与 --permission-mode 互斥，故两者只能二选一）。
+function permArgs(perm) {
+  return perm === 'always_allow'
+    ? ['--dangerously-bypass-approvals-and-sandbox']
+    : ['--permission-mode', perm];
+}
+
 function writePermissionMode(mode) {
   if (!PERMISSION_MODES.includes(mode)) throw new Error('权限档位不合法');
   writeSetting('permission-mode', mode);
@@ -678,7 +686,7 @@ function startTtyd() {
       '-t',
       'theme={"background":"#101216","foreground":"#E8E8EA","cursor":"#5B8CFF","selectionBackground":"#2A3550","black":"#1A1D23","red":"#FF6B6B","green":"#4ED27F","yellow":"#F2C94C","blue":"#5B8CFF","magenta":"#C084FC","cyan":"#4DD0E1","white":"#D8D8DC","brightBlack":"#5A5F6B","brightRed":"#FF8A8A","brightGreen":"#6FE39A","brightYellow":"#FFDD6B","brightBlue":"#7EA6FF","brightMagenta":"#D6A5FF","brightCyan":"#7DE6F2","brightWhite":"#FFFFFF"}',
       '--', TERM_BIN,
-      '--permission-mode', cfg.permission,
+      ...permArgs(cfg.permission),
     ];
 
     try { ensureUserSkills(); } catch (_) { /* ignore */ }
@@ -1020,6 +1028,9 @@ async function serviceStart() {
   // 豆包 CLI 的 --service-start 是独占开关，不能与 --permission-mode 等业务参数同时
   // 出现（会报 invalid_arguments，或把前台会话当成服务任务挂住）。权限档位只作用于
   // 交互终端与 -p 批处理，服务任务保持原样启动，客户端也传不进权限参数。
+  // 服务任务只接受 --service-start：实测再加上 --dangerously-bypass-approvals-and-sandbox
+  // 会被运行时判定为 invalid_arguments（服务模式本身不走这套授权）。档位仍经
+  // DOUBAO_PERMISSION_MODE 传给运行时，桌面终端才用 bypass 参数。
   const args = id.user === 'root'
     ? ['--service-start']
     : ['-u', id.user, '--', 'env', `HOME=${id.home}`, `USER=${id.user}`, `LOGNAME=${id.user}`,
