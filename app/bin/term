@@ -11,10 +11,14 @@ MODE=$(doubao_run_mode)
 WORKSPACE="${DOUBAO_WORKSPACE:-/vol1}"
 RUN_USER_FILE="${TRIM_PKGVAR}/run-user"
 
-# 工作目录失效时回退，避免 cd 失败后落在奇怪的位置
-if [ ! -d "${WORKSPACE}" ]; then
-    WORKSPACE="/vol1"
-    [ -d "${WORKSPACE}" ] || WORKSPACE="/"
+# 工作目录校验：失效时不再静默回退，先查清原因，启动后明确打印给用户
+WORKDIR_PROBLEM=""
+if [ ! -e "${WORKSPACE}" ]; then
+    WORKDIR_PROBLEM="路径不存在"
+elif [ ! -d "${WORKSPACE}" ]; then
+    WORKDIR_PROBLEM="不是一个文件夹"
+elif [ ! -x "${WORKSPACE}" ]; then
+    WORKDIR_PROBLEM="当前身份（$(id -un)）没有进入权限"
 fi
 
 # 以普通用户身份运行终端：避免豆包在 NAS 卷上创建 root 属主文件，
@@ -56,7 +60,25 @@ fi
 export PATH="${RUNTIME_DIR}:${TRIM_APPDEST}/bin:${PATH}"
 export TERM="${TERM:-xterm-256color}"
 
-cd "${WORKSPACE}" 2>/dev/null || cd /
+if [ -z "${WORKDIR_PROBLEM}" ] && ! cd "${WORKSPACE}" 2>/dev/null; then
+    WORKDIR_PROBLEM="cd 失败（权限不足或存储卷未就绪）"
+fi
+
+if [ -n "${WORKDIR_PROBLEM}" ]; then
+    WORKSPACE_FAILED="${WORKSPACE}"
+    WORKSPACE="/vol1"
+    [ -d "${WORKSPACE}" ] || WORKSPACE="/"
+    cd "${WORKSPACE}" 2>/dev/null || cd /
+    printf '\n\033[1;31m[工作目录不可用]\033[0m %s —— %s\n' "${WORKSPACE_FAILED}" "${WORKDIR_PROBLEM}"
+    if [ -n "${DOUBAO_WORKDIR_WARNING:-}" ]; then
+        printf '\033[2m%s\033[0m\n' "${DOUBAO_WORKDIR_WARNING}"
+    fi
+    printf '\033[33m已临时切换到 %s。请在面板「工作目录」改成可访问的绝对路径，保存后终端会自动重启。\033[0m\n\n' "$(pwd)"
+elif [ -n "${DOUBAO_WORKDIR_WARNING:-}" ]; then
+    # 后台已经判定配置目录失效并回退（这里拿到的就是回退后的目录），同样要提示用户
+    printf '\n\033[1;33m[工作目录已回退]\033[0m %s\n' "${DOUBAO_WORKDIR_WARNING}"
+    printf '\033[33m当前临时使用 %s。请在面板「工作目录」改成可访问的绝对路径，保存后终端会自动重启。\033[0m\n\n' "$(pwd)"
+fi
 
 if [ "${MODE}" = "root" ]; then
     printf '\033[1;36m豆包 CLI\033[0m \033[2m· 当前目录 %s（\033[31mROOT\033[2m）\033[0m\n' "$(pwd)"
@@ -75,7 +97,9 @@ if "${RUNTIME_DIR}/doubao" auth status 2>&1 | grep -q "login_required"; then
     "${TRIM_APPDEST}/bin/login"
 fi
 
-"${RUNTIME_DIR}/doubao" "$@"
+# 显式钉住工作目录：恢复会话时 CLI 使用本次调用的目录（不切回历史目录），
+# 这里用 -C 把工作区锁到当前 WORKSPACE，保证 TUI 显示的目录与实际运行目录一致。
+"${RUNTIME_DIR}/doubao" -C "${WORKSPACE}" "$@"
 code=$?
 if [ "${code}" -ne 0 ]; then
     printf '\n\033[33m豆包 CLI 退出，返回码 %s。\033[0m\n' "${code}"

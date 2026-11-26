@@ -666,7 +666,17 @@ function startTtyd() {
 
     const cfg = settings();
     let workdir = cfg.workdir;
-    if (!fs.existsSync(workdir) || !fs.statSync(workdir).isDirectory()) workdir = '/vol1';
+    let workdirWarning = '';
+    // 工作目录失效时不再静默回退：记录原因，并传给终端一起显示，避免面板与实际目录不一致
+    const dirOk = (p) => {
+      try { return fs.statSync(p).isDirectory(); } catch (_) { return false; }
+    };
+    if (!dirOk(workdir)) {
+      const reason = fs.existsSync(workdir) ? '不是一个文件夹' : '不存在或无法访问';
+      workdirWarning = `工作目录 ${cfg.workdir} ${reason}，已临时回退 /vol1`;
+      log(`警告：${workdirWarning}`);
+      workdir = dirOk('/vol1') ? '/vol1' : '/';
+    }
 
     try {
       fs.rmSync(TTYD_SOCK, { force: true });
@@ -698,6 +708,7 @@ function startTtyd() {
         TRIM_APPDEST: APP_DEST,
         TRIM_PKGVAR: APP_VAR,
         DOUBAO_WORKSPACE: workdir,
+        DOUBAO_WORKDIR_WARNING: workdirWarning,
         DOUBAO_PERMISSION_MODE: cfg.permission,
         HOME: cliHome(serviceIdentity().user),
         DOUBAO_CLI_HOME: cliHome(serviceIdentity().user),
