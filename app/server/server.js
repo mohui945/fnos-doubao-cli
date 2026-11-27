@@ -16,7 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn, execFile } = require('child_process');
+const { spawn, execFile, execSync } = require('child_process');
 const https = require('https');
 
 const APP_DEST = process.env.TRIM_APPDEST || '/var/apps/doubao/target';
@@ -992,6 +992,123 @@ function parseServiceStatus(text) {
   return { running, pid: pid ? Number(pid) : 0, uptime: uptime.trim() };
 }
 
+/* 以进程为准：CLI 的控制 socket 建在 /tmp/dcli-<uid>，目录缺失或被清掉时
+ * `--service-status` 会答「未开启」，而 --service-start 又因实例锁报 conflict。
+ * 这时候直接扫进程表，看到守护进程就当它在跑，面板不会再误显示「已停止」。 */
+function daemonPids(onlySelf) {
+  const pids = [];
+  const selfPath = path.join(APP_DEST, 'runtime', 'doubao');
+  try {
+    for (const name of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue;
+      let cmd = '';
+      try {
+        cmd = fs.readFileSync(`/proc/${name}/cmdline`, 'utf8').replace(/\0/g, ' ');
+      } catch (_) {
+        continue;
+      }
+      if (!cmd.includes('--type=service-daemon')) continue;
+      if (!cmd.includes('doubao')) continue;
+      // onlySelf：清理时必须限定在本应用的运行时可执行文件，别误杀别的实例
+      if (onlySelf && !cmd.includes(selfPath)) continue;
+      pids.push(Number(name));
+    }
+  } catch (_) {
+    /* ignore */
+  }
+  return pids;
+}
+
+function pidUptime(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    const startTicks = Number(rest[19]);
+    const upSec = Number(fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
+    const sec = Math.max(0, upSec - startTicks / 100);
+    return `${Math.floor(sec / 3600)} 小时 ${Math.floor((sec % 3600) / 60)} 分`;
+  } catch (_) {
+    return '';
+  }
+}
+
+/* CLI 的本地控制 socket 目录 /tmp/dcli-<uid>，启动前确保存在，避免 errno=2 */
+function ensureSocketDir(id) {
+  try {
+    const uid = id.user === 'root'
+      ? '0'
+      : String(execSync(`id -u ${JSON.stringify(id.user)}`).toString().trim());
+    const dir = path.join('/tmp', `dcli-${uid}`);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      try { fs.chownSync(dir, Number(uid), 0); } catch (_) { /* ignore */ }
+      log(`已创建控制 socket 目录 ${dir}`);
+    }
+  } catch (err) {
+    log(`创建控制 socket 目录失败：${err.message}`);
+  }
+}
+
+/* 探测 CLI 本地控制 socket 是否真的能连上：进程活着但 socket 死了，
+ * 面板会显示运行中却起不了会话，启动时也要先清掉这种僵尸。 */
+function socketProbe(id) {
+  return new Promise((resolve) => {
+    let uid = '0';
+    try {
+      uid = id.user === 'root' ? '0' : String(execSync(`id -u ${JSON.stringify(id.user)}`).toString().trim());
+    } catch (_) { /* ignore */ }
+    const dir = path.join('/tmp', `dcli-${uid}`);
+    let files = [];
+    try {
+      files = fs.readdirSync(dir).filter((f) => f.endsWith('.sock'));
+    } catch (_) {
+      resolve(false);
+      return;
+    }
+    if (!files.length) {
+      resolve(false);
+      return;
+    }
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    for (const f of files) {
+      try {
+        const sock = net.connect({ path: path.join(dir, f) });
+        sock.setTimeout(800);
+        sock.on('connect', () => { sock.destroy(); finish(true); });
+        sock.on('error', () => { sock.destroy(); });
+        sock.on('timeout', () => { sock.destroy(); });
+      } catch (_) { /* ignore */ }
+    }
+    setTimeout(() => finish(false), 1200);
+  });
+}
+
+/* 杀掉僵死的守护进程（状态查不到、启动又被它占着锁时用） */
+async function killStaleDaemons() {
+  const pids = daemonPids(true);
+  if (!pids.length) return;
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGTERM');
+      log(`已向僵死的服务进程 ${pid} 发送 SIGTERM`);
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  await delay(2000);
+  for (const pid of daemonPids(true)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+      log(`服务进程 ${pid} 未退出，已 SIGKILL`);
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  await delay(1500);
+}
+
+
 /* 身份探测：面板身份查不到不等于没在跑，服务可能以另一个身份（root / 普通用户）起的。
  * 这种错位会让面板显示「已停止」，点启动又撞「服务任务已在运行」的 conflict。 */
 function identityList(mode) {
@@ -1043,6 +1160,13 @@ async function serviceStatus(fresh, mode) {
       }
     }
   }
+  // 状态查询答「未开启」但守护进程确实在跑：以进程为准，避免显示「已停止」后误点启动
+  if (!result.running) {
+    const pids = daemonPids();
+    if (pids.length) {
+      result = { running: true, pid: pids[0], uptime: pidUptime(pids[0]), ok: true, error: '', byProcess: true };
+    }
+  }
   if (result.running) serviceLastError = '';
   serviceCache = {
     ...result,
@@ -1089,6 +1213,18 @@ async function serviceStart(retried = false) {
   // 服务任务只接受 --service-start：实测再加上 --dangerously-bypass-approvals-and-sandbox
   // 会被运行时判定为 invalid_arguments（服务模式本身不走这套授权）。档位仍经
   // DOUBAO_PERMISSION_MODE 传给运行时，桌面终端才用 bypass 参数。
+  // 启动前确保控制 socket 目录存在（/tmp 会被清，缺了就会 status 查不到、start 又 conflict）
+  for (const one of identityList()) ensureSocketDir(one);
+
+  // 进程在跑但控制 socket 连不上＝僵尸，先清掉再启动，否则必然 conflict
+  if (daemonPids(true).length) {
+    const alive = await socketProbe(id);
+    if (!alive) {
+      log('检测到服务进程存活但控制 socket 不可用，按僵尸清理后重启');
+      await killStaleDaemons();
+    }
+  }
+
   const args = id.user === 'root'
     ? ['--service-start']
     : ['-u', id.user, '--', 'env', `HOME=${id.home}`, `USER=${id.user}`, `LOGNAME=${id.user}`,
@@ -1140,6 +1276,8 @@ async function serviceStart(retried = false) {
   if (!retried && /conflict|已在运行/i.test(`${reason}\n${fresh}`)) {
     log('服务任务报 conflict，先按所有身份清理残留再重试');
     await stopAllIdentities();
+    // stop 走 socket，socket 已死的守护进程停不掉，这里按进程兜底清一次
+    if (daemonPids().length) await killStaleDaemons();
     return serviceStart(true);
   }
 
