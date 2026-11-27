@@ -1,5 +1,5 @@
 appname                    = doubao
-version                    = 2.39.4
+version                    = 2.39.5
 display_name               = 逗包 CLI
 desc                       = <p>豆包 CLI 的飞牛 fnOS 原生版：内置豆包官方 Linux x86_64 运行时，不依赖 Docker，也不需要额外安装 Node.js/Python。</p><p>桌面入口打开即是豆包终端（Web 版 TUI），可直接扫码登录、用自然语言处理 NAS 上的文件与任务；同时在系统 PATH 中提供 <b>doubao</b> 命令，SSH 登录后可直接使用 <b>doubao -p "……"</b> 等批处理用法。</p><p>内置「管理」分页：一键切换 <b>ROOT / 普通用户</b> 运行身份、切换工作目录、检查并一键升级上游豆包 CLI、一键重启终端。</p>
 platform                   = x86
@@ -9,7 +9,7 @@ developer_url              = https://www.doubao.com/work/docs/zh-cn/doubao-cli
 maintainer                 = 豆包
 maintainer_url             = https://www.doubao.com/work/docs/zh-cn/doubao-cli
 distributor                = 老米
-changelog                  = v2.39.4：后台服务与终端共用同一份 HOME / DOUBAO_CLI_HOME（面板进程常常没有 HOME，导致重启后 CLI 找不到登录态、报 login_required / auth_unavailable）；登录缓存里的 pc-login 运行态失效时自动重置并提示重新扫码；升级、重启不再丢登录态。其余同 v2.39.3。
+changelog                  = v2.39.5：停止应用时对 root 身份也显式带 HOME / DOUBAO_CLI_HOME 走 --service-stop，后台服务干净退出，升级/停启应用不再丢登录态（此前不带 HOME 硬停，重启后报 auth_unavailable、设备注册失败）。其余同 v2.39.4。
 desktop_uidir              = ui
 desktop_applaunchname      = doubao.Application
 ctl_stop                   = true

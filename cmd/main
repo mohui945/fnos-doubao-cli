@@ -169,15 +169,21 @@ stop_service_task() {
     if [ "${mode}" != "root" ]; then
         user=$(head -n 1 "${TRIM_PKGVAR}/run-user" 2>/dev/null | tr -d '[:space:]')
         if [ -n "${user}" ] && [ "${user}" != "root" ] && command -v runuser >/dev/null 2>&1; then
-            home=$(getent passwd "${user}" | cut -d: -f6)
-            runuser -u "${user}" -- env HOME="${home}" USER="${user}" LOGNAME="${user}" \
+            # 登录态、设备注册都在 ${TRIM_PKGVAR}/home/<user>/.local/share/doubao_cli，
+            # 停服务时必须带上同一个 HOME，走优雅退出；否则退出不干净，下次启动就报
+            # auth_unavailable / 设备注册失败，表现为“升级后登录态丢失”。
+            home="${TRIM_PKGVAR}/home/${user}"
+            runuser -u "${user}" -- env HOME="${home}" DOUBAO_CLI_HOME="${home}" USER="${user}" LOGNAME="${user}" \
                 "${bin}" --service-stop >/dev/null 2>&1
             log_msg "已停止后台服务任务（${user}）"
             return 0
         fi
     fi
-    "${bin}" --service-stop >/dev/null 2>&1
-    log_msg "已停止后台服务任务"
+    # root 身份同理：面板环境里往往没有 HOME，必须显式给，才能读到同一份登录态并干净退出
+    home="${TRIM_PKGVAR}/home/root"
+    env HOME="${home}" DOUBAO_CLI_HOME="${home}" USER=root LOGNAME=root \
+        "${bin}" --service-stop >/dev/null 2>&1
+    log_msg "已停止后台服务任务（root）"
 }
 
 stop_process() {
