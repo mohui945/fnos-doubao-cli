@@ -1007,10 +1007,12 @@ function daemonPids(onlySelf) {
       } catch (_) {
         continue;
       }
+      // 必须是「可执行文件本身 + --type=service-daemon」，避免把命令行里带这些字的 shell 误判成守护进程
+      const argv0 = cmd.trim().split(/\s+/)[0] || '';
+      if (!/^\/\S*\/runtime\/doubao$/.test(argv0)) continue;
       if (!cmd.includes('--type=service-daemon')) continue;
-      if (!cmd.includes('doubao')) continue;
       // onlySelf：清理时必须限定在本应用的运行时可执行文件，别误杀别的实例
-      if (onlySelf && !cmd.includes(selfPath)) continue;
+      if (onlySelf && argv0 !== selfPath) continue;
       pids.push(Number(name));
     }
   } catch (_) {
@@ -1047,41 +1049,6 @@ function ensureSocketDir(id) {
   } catch (err) {
     log(`创建控制 socket 目录失败：${err.message}`);
   }
-}
-
-/* 探测 CLI 本地控制 socket 是否真的能连上：进程活着但 socket 死了，
- * 面板会显示运行中却起不了会话，启动时也要先清掉这种僵尸。 */
-function socketProbe(id) {
-  return new Promise((resolve) => {
-    let uid = '0';
-    try {
-      uid = id.user === 'root' ? '0' : String(execSync(`id -u ${JSON.stringify(id.user)}`).toString().trim());
-    } catch (_) { /* ignore */ }
-    const dir = path.join('/tmp', `dcli-${uid}`);
-    let files = [];
-    try {
-      files = fs.readdirSync(dir).filter((f) => f.endsWith('.sock'));
-    } catch (_) {
-      resolve(false);
-      return;
-    }
-    if (!files.length) {
-      resolve(false);
-      return;
-    }
-    let done = false;
-    const finish = (v) => { if (!done) { done = true; resolve(v); } };
-    for (const f of files) {
-      try {
-        const sock = net.connect({ path: path.join(dir, f) });
-        sock.setTimeout(800);
-        sock.on('connect', () => { sock.destroy(); finish(true); });
-        sock.on('error', () => { sock.destroy(); });
-        sock.on('timeout', () => { sock.destroy(); });
-      } catch (_) { /* ignore */ }
-    }
-    setTimeout(() => finish(false), 1200);
-  });
 }
 
 /* 杀掉僵死的守护进程（状态查不到、启动又被它占着锁时用） */
@@ -1160,11 +1127,13 @@ async function serviceStatus(fresh, mode) {
       }
     }
   }
-  // 状态查询答「未开启」但守护进程确实在跑：以进程为准，避免显示「已停止」后误点启动
+  // 状态查询答「未开启」但本应用的守护进程还在：那是身份错位留下的孤儿，占着 socket 名字，
+  // 只有清掉才能正常启动。这里如实标记，交给守护逻辑清理重建，不谎报「运行中」。
   if (!result.running) {
-    const pids = daemonPids();
+    const pids = daemonPids(true);
     if (pids.length) {
-      result = { running: true, pid: pids[0], uptime: pidUptime(pids[0]), ok: true, error: '', byProcess: true };
+      result.orphanPid = pids[0];
+      result.orphanUptime = pidUptime(pids[0]);
     }
   }
   if (result.running) serviceLastError = '';
@@ -1178,11 +1147,15 @@ async function serviceStatus(fresh, mode) {
 
 // 对外暴露的服务状态（叠加最近一次启动失败原因）
 function serviceView() {
-  return {
+  const view = {
     ...serviceCache,
     error: serviceLastError || serviceCache.error,
     keepalive: keepaliveEnabled(),
   };
+  if (view.orphanPid && !view.running) {
+    view.error = `检测到身份不一致的残留服务进程（PID ${view.orphanPid}），点「立即启动」会自动清理并重建`;
+  }
+  return view;
 }
 
 function keepaliveEnabled() {
@@ -1216,13 +1189,11 @@ async function serviceStart(retried = false) {
   // 启动前确保控制 socket 目录存在（/tmp 会被清，缺了就会 status 查不到、start 又 conflict）
   for (const one of identityList()) ensureSocketDir(one);
 
-  // 进程在跑但控制 socket 连不上＝僵尸，先清掉再启动，否则必然 conflict
+  // 走到这里说明 CLI 认的服务是「没在跑」，可进程却还在——它多半是用旧身份/旧 HOME 起的，
+  // 占着同一个 socket 名字，新身份既查不到又要撞冲突。先按进程清掉，再干净启动。
   if (daemonPids(true).length) {
-    const alive = await socketProbe(id);
-    if (!alive) {
-      log('检测到服务进程存活但控制 socket 不可用，按僵尸清理后重启');
-      await killStaleDaemons();
-    }
+    log('检测到与当前身份不一致的残留服务进程，先清理再启动');
+    await killStaleDaemons();
   }
 
   const args = id.user === 'root'
@@ -1321,6 +1292,7 @@ function serviceGuard() {
       return st;
     }
     if (!keepaliveEnabled()) return st;
+    if (st.orphanPid) log(`发现身份不一致的残留服务进程 ${st.orphanPid}，清理后重建`);
     log('服务任务未运行，按「保持后台运行」自动拉起');
     try {
       const started = await serviceStart();
