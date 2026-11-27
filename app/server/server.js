@@ -960,13 +960,30 @@ function serviceArgv(extra, mode) {
   const bin = doubaoBin();
   // mode 既可以是 'root'/'user'，也可以直接传身份对象，便于跨身份探测
   const id = mode && typeof mode === 'object' ? mode : serviceIdentity(mode);
-  if (id.user === 'root') return { file: bin, args: extra, env: null };
+  if (id.user === 'root') {
+    // 必须显式传 HOME：面板进程本身常常没有 HOME（实测 /proc/<panel>/environ 里就没有），
+    // 不传则 CLI 找不到 $HOME/.local/share/doubao_cli 里的登录态，直接报 login_required / auth_unavailable。
+    // 终端与后台服务必须用同一份 HOME，登录态才能共用。
+    return {
+      file: bin,
+      args: extra,
+      env: {
+        ...process.env,
+        HOME: id.home,
+        DOUBAO_CLI_HOME: id.home,
+        USER: 'root',
+        LOGNAME: 'root',
+        PATH: '/usr/local/bin:/usr/bin:/bin',
+      },
+    };
+  }
   return {
     file: 'runuser',
     args: [
       '-u', id.user, '--',
       'env',
       `HOME=${id.home}`,
+      `DOUBAO_CLI_HOME=${id.home}`,
       `USER=${id.user}`,
       `LOGNAME=${id.user}`,
       'PATH=/usr/local/bin:/usr/bin:/bin',
@@ -1048,6 +1065,25 @@ function ensureSocketDir(id) {
     }
   } catch (err) {
     log(`创建控制 socket 目录失败：${err.message}`);
+  }
+}
+
+/* 登录缓存里的 pc-login 运行态会指向已经不存在的共享服务进程，留着会让 CLI
+ * 连账号存储都打不开（auth_unavailable），表现成「状态查不到、启动又失败」的死局。
+ * 这里把这份运行态挪去备份（不动 keys/账号密钥），让 CLI 重新生成一份干净的。 */
+function resetStaleLoginState(id) {
+  try {
+    const base = path.join(cliHome(id.user), '.local', 'share', 'doubao_cli');
+    const dir = path.join(base, 'doubao-cli-pc-login');
+    if (!fs.existsSync(dir)) return false;
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+    const backup = path.join(base, `doubao-cli-pc-login.stale-${stamp}`);
+    fs.renameSync(dir, backup);
+    log(`登录运行态已重置，备份在 ${backup}`);
+    return true;
+  } catch (err) {
+    log(`重置登录运行态失败：${err.message}`);
+    return false;
   }
 }
 
@@ -1253,7 +1289,12 @@ async function serviceStart(retried = false) {
   }
 
   let friendly = reason;
-  if (/login_required/.test(reason)) {
+  if (/auth_unavailable/i.test(reason)) {
+    const reset = retried ? resetStaleLoginState(id) : false;
+    friendly = reset
+      ? '后台服务的登录缓存已失效，已自动重置；请到「终端」执行 doubao login 重新扫码后，再点「立即启动」'
+      : '后台服务访问不到登录态（auth_unavailable），请到「终端」执行 doubao login 重新登录后，再点「立即启动」';
+  } else if (/login_required/.test(reason)) {
     friendly = '当前身份还没登录豆包，先在「终端」里完成扫码登录（doubao login），再点「立即启动」';
   } else if (/invalid_arguments/.test(reason)) {
     friendly = '运行时拒绝了启动参数（invalid_arguments），请更新到最新版本应用后再试';
