@@ -958,7 +958,8 @@ function workdirOrTmp() {
 
 function serviceArgv(extra, mode) {
   const bin = doubaoBin();
-  const id = serviceIdentity(mode);
+  // mode 既可以是 'root'/'user'，也可以直接传身份对象，便于跨身份探测
+  const id = mode && typeof mode === 'object' ? mode : serviceIdentity(mode);
   if (id.user === 'root') return { file: bin, args: extra, env: null };
   return {
     file: 'runuser',
@@ -991,16 +992,62 @@ function parseServiceStatus(text) {
   return { running, pid: pid ? Number(pid) : 0, uptime: uptime.trim() };
 }
 
+/* 身份探测：面板身份查不到不等于没在跑，服务可能以另一个身份（root / 普通用户）起的。
+ * 这种错位会让面板显示「已停止」，点启动又撞「服务任务已在运行」的 conflict。 */
+function identityList(mode) {
+  const list = [serviceIdentity(mode)];
+  const rootId = { user: 'root', home: cliHome('root') };
+  const user = runUser();
+  const candidates = [rootId];
+  if (user) candidates.push({ user, home: cliHome(user) });
+  for (const c of candidates) {
+    if (!list.some((x) => x.user === c.user)) list.push(c);
+  }
+  return list;
+}
+
+async function queryServiceStatus(id) {
+  const res = await execDoubao(['--service-status'], 15000, id);
+  const parsed = parseServiceStatus(`${res.out}\n${res.errText}`);
+  return { ...parsed, ok: res.ok, error: res.ok ? '' : (res.errText.trim() || '状态查询失败') };
+}
+
+/* 把可能残留的服务任务按所有身份各停一次，供 conflict 自愈使用 */
+async function stopAllIdentities(mode) {
+  for (const id of identityList(mode)) {
+    try {
+      const q = await queryServiceStatus(id);
+      if (!q.running) continue;
+      log(`发现身份 ${id.user} 下的服务任务 pid=${q.pid}，正在停止`);
+      await execDoubao(['--service-stop'], 25000, id);
+      await delay(800);
+    } catch (err) {
+      log(`停止身份 ${id.user} 的服务任务失败：${err.message}`);
+    }
+  }
+  await delay(1000);
+}
+
 async function serviceStatus(fresh, mode) {
   if (!fresh && Date.now() - serviceCache.checkedAt < 5000) return serviceCache;
-  const res = await execDoubao(['--service-status'], 15000, mode);
-  const text = `${res.out}\n${res.errText}`;
-  const parsed = parseServiceStatus(text);
-  if (parsed.running) serviceLastError = '';
+  const primary = serviceIdentity(mode);
+  let result = await queryServiceStatus(primary);
+  // 面板身份说没在跑时，再问一遍另一个身份，避免显示成「已停止」
+  if (!result.running) {
+    for (const other of identityList(mode)) {
+      if (other.user === primary.user) continue;
+      const alt = await queryServiceStatus(other);
+      if (alt.running) {
+        result = { ...alt, viaIdentity: other.user };
+        break;
+      }
+    }
+  }
+  if (result.running) serviceLastError = '';
   serviceCache = {
-    ...parsed,
+    ...result,
     checkedAt: Date.now(),
-    error: res.ok ? '' : (res.errText.trim() || '状态查询失败'),
+    error: result.error || '',
   };
   return serviceCache;
 }
@@ -1027,7 +1074,7 @@ function setKeepalive(on) {
  * /dev/null），这里再用 detached spawn 让它落在独立会话：关终端、重开页面、
  * 甚至重启应用都不受影响。
  */
-async function serviceStart() {
+async function serviceStart(retried = false) {
   try { ensureUserSkills(); } catch (_) { /* ignore */ }
   const st = await serviceStatus(true);
   if (st.running) return st;
@@ -1087,6 +1134,15 @@ async function serviceStart() {
   const lines = fresh.split('\n').filter(Boolean);
   const hit = lines.slice().reverse().find((l) => /login_required|invalid_arguments|未登录|error|失败/i.test(l));
   const reason = (hit || lines[lines.length - 1] || '').replace(/^\[[^\]]*\]\s*/, '').trim();
+
+  // 运行时说「服务任务已在运行」，但状态查询说没在跑：多半是残留进程，或服务实际
+  // 以另一个身份起的。按所有身份各停一次再重试一遍，避免用户看到无解的 conflict。
+  if (!retried && /conflict|已在运行/i.test(`${reason}\n${fresh}`)) {
+    log('服务任务报 conflict，先按所有身份清理残留再重试');
+    await stopAllIdentities();
+    return serviceStart(true);
+  }
+
   let friendly = reason;
   if (/login_required/.test(reason)) {
     friendly = '当前身份还没登录豆包，先在「终端」里完成扫码登录（doubao login），再点「立即启动」';
@@ -1100,14 +1156,21 @@ async function serviceStart() {
 }
 
 async function serviceStop(mode) {
-  const st = await serviceStatus(true, mode);
-  if (!st.running) return st;
-  await execDoubao(['--service-stop'], 25000, mode);
-  await delay(500);
-  const after = await serviceStatus(true, mode);
-  if (after.running) throw new Error('服务任务未能停止');
-  log('服务任务已停止');
-  return after;
+  // 服务可能以另一个身份起的，只按面板身份停会停不掉
+  let stopped = false;
+  for (const id of identityList(mode)) {
+    const st = await queryServiceStatus(id);
+    if (!st.running) continue;
+    await execDoubao(['--service-stop'], 25000, id);
+    await delay(600);
+    const after = await queryServiceStatus(id);
+    if (after.running) throw new Error(`服务任务未能停止（身份 ${id.user}）`);
+    stopped = true;
+    log(`服务任务已停止（身份 ${id.user}）`);
+  }
+  const final = await serviceStatus(true, mode);
+  if (stopped) serviceLastError = '';
+  return final;
 }
 
 // 守护：未运行且允许常驻时自动拉起，失败按指数退避，避免刷日志
