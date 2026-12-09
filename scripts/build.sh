@@ -15,7 +15,7 @@ if [ ! -x app/server/ttyd ]; then
 fi
 
 chmod 755 cmd/* app/bin/* app/server/ttyd app/runtime/doubao
-chmod 644 app/ui/index.html app/ui/config app/server/server.js app/ui/images/*.png ICON.PNG ICON_256.PNG
+chmod 644 app/ui/index.html app/ui/config app/server/server.js app/server/chat-broker.js app/server/runtime-patch.js app/ui/images/*.png ICON.PNG ICON_256.PNG
 
 fnpack build
 

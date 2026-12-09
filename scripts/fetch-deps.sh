@@ -8,7 +8,8 @@ cd "$(dirname "$0")/.."
 FORCE=0
 [ "${1:-}" = "--force" ] && FORCE=1
 
-RUNTIME_VER="${RUNTIME_VER:-2.37.2}"
+RUNTIME_VER="${RUNTIME_VER:-2.39.1}"
+RUNTIME_SHA256="${RUNTIME_SHA256:-3378f2ca202bc633cd252fa4287d190eae854ecce0ef110920f77a21e09ec175}"
 TTYD_VER="${TTYD_VER:-1.7.7}"
 PILLOW_VER="${PILLOW_VER:-13.0.0}"
 FNOS_CLI_VER="${FNOS_CLI_VER:-0.6.2}"
@@ -29,6 +30,9 @@ else
     URL="https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao_cli/${RUNTIME_VER}/doubao-cli-${RUNTIME_VER}-linux-x64-signed.tar.gz"
     echo "[fetch] 下载运行时 ${RUNTIME_VER}（约 240 MB）"
     curl -fL --retry 3 -o "$TMP/runtime.tar.gz" "$URL"
+    if [ -n "${RUNTIME_SHA256}" ]; then
+        echo "${RUNTIME_SHA256}  $TMP/runtime.tar.gz" | sha256sum -c - >/dev/null
+    fi
     mkdir -p "$TMP/rt"
     tar -xzf "$TMP/runtime.tar.gz" -C "$TMP/rt"
     # 官方包顶层通常是一个版本目录，若只有一个子目录就展开它
