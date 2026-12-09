@@ -231,6 +231,13 @@ class ChatBroker extends EventEmitter {
           reason: `当前内置运行时 ${version || '未知'} 不支持独立问答，请先在「管理 → 上游升级」升级到 2.39.1 或更高版本。`,
         };
       }
+      if (atLeast(version, 2, 41)) {
+        return {
+          version,
+          supported: false,
+          reason: `问答安全补丁尚未适配运行时 ${version}，已停止问答以避免绕过工具限制；请等待应用更新。`,
+        };
+      }
       const marker = fs.readFileSync(
         path.join(root, 'resources/js_app/entry-cli-router/main.js'), 'utf8'
       );

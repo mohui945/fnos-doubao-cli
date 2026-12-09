@@ -1,5 +1,5 @@
 appname                    = doubao
-version                    = 2.39.1
+version                    = 2.40.2
 display_name               = 逗包 CLI
 desc                       = <p>豆包 CLI 的飞牛 fnOS 原生版：内置豆包官方 Linux x86_64 运行时，不依赖 Docker，也不需要额外安装 Node.js/Python。</p><p>默认打开独立「问答」页：常驻会话、流式回答、历史记录，仅开放联网搜索与读取网页；需要处理文件和 NAS 任务时可切换到「终端」，也可通过 SSH 使用 <b>doubao</b> 命令。</p><p>内置「管理」分页：一键切换 <b>ROOT / 普通用户</b> 运行身份、切换工作目录、检查并一键升级上游豆包 CLI、一键重启终端。</p>
 platform                   = x86
@@ -9,7 +9,7 @@ developer_url              = https://www.doubao.com/work/docs/zh-cn/doubao-cli
 maintainer                 = 豆包
 maintainer_url             = https://www.doubao.com/work/docs/zh-cn/doubao-cli
 distributor                = 老米
-changelog                  = v2.39.1：新增独立「问答」页，ACP 常驻进程、流式回复、历史会话与自动重连；问答仅允许联网搜索和读取网页，禁用文件、命令、MCP、子 Agent 与 NAS 技能。内置运行时升级至 2.39.1。旧版 2.37.x 需先在上游升级后才能使用问答。
+changelog                  = v2.40.2：适配豆包 CLI 2.40.2 的运行时自动批准逻辑，问答在自动批准前拦截非联网工具；新增独立问答页、ACP 常驻、流式回复与历史会话，仅开放搜索和网页读取。内置运行时升级至 2.40.2。
 desktop_uidir              = ui
 desktop_applaunchname      = doubao.Application
 ctl_stop                   = true

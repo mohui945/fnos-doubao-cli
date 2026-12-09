@@ -178,6 +178,93 @@ function patch239RouterChat(src) {
   return out;
 }
 
+function patch240RouterPermission(src) {
+  let out = src;
+  if (out.includes('const __DBF=')) return out;
+  out = injectDecl(out, PERM_DECL);
+  const rules = [
+    ['!t.mode||this.startupSettings.permission||this.defaultPermission||(this.preferredPermission=t.mode)',
+      '!t.mode||this.startupSettings.permission||this.defaultPermission||__DBF||(this.preferredPermission=t.mode)', 1],
+    ['permission:t?.permission??this.preferredPermission',
+      'permission:(__DBF||t?.permission||this.preferredPermission)', 1],
+    ['this.preferredPermission=this.defaultPermission??eH',
+      'this.preferredPermission=(__DBF||(this.defaultPermission??eH))', 1],
+    ['this.preferredPermission=eH,this.alwaysAllowConfirmed=!1',
+      'this.preferredPermission=(__DBF||eH),this.alwaysAllowConfirmed=!1', 1],
+    ['t.settings={...t.settings,permission:e.level},t.permissionPreference=e.level',
+      't.settings={...t.settings,permission:(__DBF||e.level)},t.permissionPreference=e.level', 1],
+    ['t.settings={...t.settings,permission:e.level},this.preferredPermission=e.level',
+      't.settings={...t.settings,permission:(__DBF||e.level)},this.preferredPermission=(__DBF||e.level)', 1],
+    ['t.permission&&(this.preferredPermission=t.permission)',
+      't.permission&&(this.preferredPermission=(__DBF||t.permission))', 1],
+  ];
+  for (const [oldText, newText, count] of rules) {
+    out = replaceExact(out, oldText, newText, count);
+  }
+  return out;
+}
+
+function patch240RouterChat(src) {
+  let out = src;
+  if (out.includes('const __DBF_CHAT__=')) return out;
+  out = injectDecl(out, CHAT_DECL);
+  const rules = [
+    // 2.40 在 ask_risky / Bash 场景新增 runtime 自动批准，过滤必须先于该分支。
+    ['(x||"bypass_permissions"!==e.modes.currentModeId)&&(c=r.guardTools?.(',
+      '(x||__DBF_CHAT__||"bypass_permissions"!==e.modes.currentModeId)&&(c=r.guardTools?.(', 1],
+    ['if(await d?.begin(t),"runtime"===t.approvalHandling&&',
+      'await d?.begin(t);' +
+      'if(__DBF_CHAT__&&!__DBF_ALLOW_TOOL__(t.name)){await d?.decide(t,false);return false;}' +
+      'if(__DBF_CHAT__&&__DBF_ALLOW_TOOL__(t.name)){return await d?.decide(t,true)??true;}' +
+      'if("runtime"===t.approvalHandling&&', 1],
+    ['.onRequest("session/set_mode",({params:e,client:t})=>U(e.sessionId,t,async i=>{',
+      '.onRequest("session/set_mode",({params:e,client:t})=>U(e.sessionId,t,async i=>{' +
+      'if(__DBF_CHAT__&&"default"!==e.modeId)throw l.GI.invalidParams(void 0,"Q&A mode only allows default permissions.");', 1],
+    ['P=T&&e.skillCommands.get(T[1]),q=',
+      'P=__DBF_CHAT__?void 0:T&&e.skillCommands.get(T[1]),q=', 1],
+    // AGENTS.md / MCP 连接器 / 子 Agent 上下文。
+    ['async function l(e,t={}){let{profiles:i=[],commandContext:s,signal:d}=t;',
+      'async function l(e,t={}){if(__DBF_CHAT__)return;' +
+      'let{profiles:i=[],commandContext:s,signal:d}=t;', 1],
+    ['async function l(e,t){let[i,n]=await Promise.all([h(t),u(e)])',
+      'async function l(e,t){if(__DBF_CHAT__)return[];' +
+      'let[i,n]=await Promise.all([h(t),u(e)])', 1],
+    ['async function d(e){let[t,i]=await Promise.all([c(e),A()]);',
+      'async function d(e){if(__DBF_CHAT__)return{};' +
+      'let[t,i]=await Promise.all([c(e),A()]);', 1],
+    // 云端审批使用 v 作为 decision→kind 映射（2.39 为 C）。
+    ['let o=new Set(n.disabled?.map(e=>e.decision)),a=n.actions.filter(e=>!o.has(e.decision)&&v[e.decision]);',
+      'if(__DBF_CHAT__&&n.kind!=="ask"&&!__DBF_ALLOW_TOOL__(n.toolName||n.title)){' +
+      'const bad=(n.actions||[]).find(e=>/^reject/.test(e.decision)&&v[e.decision]);' +
+      'if(!bad)throw l.GI.invalidRequest(void 0,"No reject option for blocked tool.");' +
+      'await t.decide({approvalId:n.approvalId,decision:bad.decision});return}' +
+      'if(__DBF_CHAT__&&n.kind!=="ask"&&__DBF_ALLOW_TOOL__(n.toolName||n.title)){' +
+      'const yes=(n.actions||[]).find(e=>/^allow/.test(e.decision)&&v[e.decision]);' +
+      'if(yes){await t.decide({approvalId:n.approvalId,decision:yes.decision});return}}' +
+      'let o=new Set(n.disabled?.map(e=>e.decision)),a=n.actions.filter(e=>!o.has(e.decision)&&v[e.decision]);', 1],
+  ];
+  for (const [oldText, newText, count] of rules) {
+    out = replaceExact(out, oldText, newText, count);
+  }
+  return out;
+}
+
+function patch240ChatEntry(src) {
+  let out = src;
+  if (!out.includes('const __DBF_CHAT__=')) out = injectDecl(out, CHAT_DECL);
+  if (!out.includes('const __DBF=')) out = injectDecl(out, PERM_DECL);
+  if (out.includes('__DBF&&(t.permission=__DBF);__DBF_CHAT__&&(t.permission="ask_always")')) {
+    return out;
+  }
+  return replaceExact(
+    out,
+    'async function eo(e,t,r){let i={};t.permission&&',
+    'async function eo(e,t,r){let i={};__DBF&&(t.permission=__DBF);' +
+      '__DBF_CHAT__&&(t.permission="ask_always");t.permission&&',
+    1
+  );
+}
+
 function patch239ChatEntry(src) {
   let out = src;
   if (!out.includes('const __DBF_CHAT__=')) out = injectDecl(out, CHAT_DECL);
@@ -218,25 +305,26 @@ function patchRuntime(root, options = {}) {
   }
 
   if (atLeast(version, 2, 39)) {
+    const is240 = atLeast(version, 2, 40);
     const routerBefore = read(routerFile);
     let routerAfter = routerBefore;
     let permissionError = '';
     try {
-      routerAfter = patch239RouterPermission(routerAfter);
+      routerAfter = is240 ? patch240RouterPermission(routerAfter) : patch239RouterPermission(routerAfter);
     } catch (err) {
       // 终端权限补丁与问答补丁相互独立；不能因为上游改了一处权限代码就禁用问答。
       permissionError = err.message;
-      routerAfter = routerBefore.includes('__DBF')
+      routerAfter = routerBefore.includes('const __DBF=')
         ? routerBefore
-        : routerAfter.includes('__DBF_CHAT__') ? routerAfter : routerBefore;
+        : routerAfter.includes('const __DBF_CHAT__=') ? routerAfter : routerBefore;
     }
-    if (chat) routerAfter = patch239RouterChat(routerAfter);
+    if (chat) routerAfter = is240 ? patch240RouterChat(routerAfter) : patch239RouterChat(routerAfter);
     if (writeIfChanged(routerFile, routerBefore, routerAfter)) changed.push('entry-cli-router');
 
     const chatBefore = read(chatFile);
     let chatAfter = chatBefore;
     try {
-      chatAfter = patch239ChatEntry(chatAfter);
+      chatAfter = is240 ? patch240ChatEntry(chatAfter) : patch239ChatEntry(chatAfter);
     } catch (err) {
       if (chat) throw err;
     }

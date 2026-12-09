@@ -132,13 +132,79 @@ def rules_239_chat():
     ]
 
 
+def rules_240_permission():
+    return [
+        ('!t.mode||this.startupSettings.permission||this.defaultPermission||(this.preferredPermission=t.mode)',
+         '!t.mode||this.startupSettings.permission||this.defaultPermission||__DBF||(this.preferredPermission=t.mode)', 1),
+        ('permission:t?.permission??this.preferredPermission',
+         'permission:(__DBF||t?.permission||this.preferredPermission)', 1),
+        ('this.preferredPermission=this.defaultPermission??eH',
+         'this.preferredPermission=(__DBF||(this.defaultPermission??eH))', 1),
+        ('this.preferredPermission=eH,this.alwaysAllowConfirmed=!1',
+         'this.preferredPermission=(__DBF||eH),this.alwaysAllowConfirmed=!1', 1),
+        ('t.settings={...t.settings,permission:e.level},t.permissionPreference=e.level',
+         't.settings={...t.settings,permission:(__DBF||e.level)},t.permissionPreference=e.level', 1),
+        ('t.settings={...t.settings,permission:e.level},this.preferredPermission=e.level',
+         't.settings={...t.settings,permission:(__DBF||e.level)},this.preferredPermission=(__DBF||e.level)', 1),
+        ('t.permission&&(this.preferredPermission=t.permission)',
+         't.permission&&(this.preferredPermission=(__DBF||t.permission))', 1),
+    ]
+
+
+def rules_240_chat():
+    return [
+        ('(x||"bypass_permissions"!==e.modes.currentModeId)&&(c=r.guardTools?.(',
+         '(x||__DBF_CHAT__||"bypass_permissions"!==e.modes.currentModeId)&&(c=r.guardTools?.(', 1),
+        ('if(await d?.begin(t),"runtime"===t.approvalHandling&&',
+         'await d?.begin(t);'
+         'if(__DBF_CHAT__&&!__DBF_ALLOW_TOOL__(t.name)){await d?.decide(t,false);return false;}'
+         'if(__DBF_CHAT__&&__DBF_ALLOW_TOOL__(t.name)){return await d?.decide(t,true)??true;}'
+         'if("runtime"===t.approvalHandling&&', 1),
+        ('.onRequest("session/set_mode",({params:e,client:t})=>U(e.sessionId,t,async i=>{',
+         '.onRequest("session/set_mode",({params:e,client:t})=>U(e.sessionId,t,async i=>{'
+         'if(__DBF_CHAT__&&"default"!==e.modeId)throw l.GI.invalidParams(void 0,'
+         '"Q&A mode only allows default permissions.");', 1),
+        ('P=T&&e.skillCommands.get(T[1]),q=',
+         'P=__DBF_CHAT__?void 0:T&&e.skillCommands.get(T[1]),q=', 1),
+        ('async function l(e,t={}){let{profiles:i=[],commandContext:s,signal:d}=t;',
+         'async function l(e,t={}){if(__DBF_CHAT__)return;'
+         'let{profiles:i=[],commandContext:s,signal:d}=t;', 1),
+        ('async function l(e,t){let[i,n]=await Promise.all([h(t),u(e)])',
+         'async function l(e,t){if(__DBF_CHAT__)return[];'
+         'let[i,n]=await Promise.all([h(t),u(e)])', 1),
+        ('async function d(e){let[t,i]=await Promise.all([c(e),A()]);',
+         'async function d(e){if(__DBF_CHAT__)return{};'
+         'let[t,i]=await Promise.all([c(e),A()]);', 1),
+        ('let o=new Set(n.disabled?.map(e=>e.decision)),a=n.actions.filter(e=>!o.has(e.decision)&&v[e.decision]);',
+         'if(__DBF_CHAT__&&n.kind!=="ask"&&!__DBF_ALLOW_TOOL__(n.toolName||n.title)){'
+         'const bad=(n.actions||[]).find(e=>/^reject/.test(e.decision)&&v[e.decision]);'
+         'if(!bad)throw l.GI.invalidRequest(void 0,"No reject option for blocked tool.");'
+         'await t.decide({approvalId:n.approvalId,decision:bad.decision});return}'
+         'if(__DBF_CHAT__&&n.kind!=="ask"&&__DBF_ALLOW_TOOL__(n.toolName||n.title)){'
+         'const yes=(n.actions||[]).find(e=>/^allow/.test(e.decision)&&v[e.decision]);'
+         'if(yes){await t.decide({approvalId:n.approvalId,decision:yes.decision});return}}'
+         'let o=new Set(n.disabled?.map(e=>e.decision)),a=n.actions.filter(e=>!o.has(e.decision)&&v[e.decision]);', 1),
+    ]
+
+
 def main():
     root = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
         os.path.dirname(os.path.abspath(__file__)), '..', 'app', 'runtime')
     router = os.path.join(root, 'resources/js_app/entry-cli-router/main.js')
     chat = os.path.join(root, 'resources/js_app/entry-cli-chat/main.js')
     version = version_tuple(root)
-    if version >= (2, 39):
+    if version >= (2, 40):
+        try:
+            patch_file(router, rules_240_permission(), [PERM_DECL], 'const __DBF=')
+        except SystemExit as exc:
+            print(f'[patch] 警告：2.40 终端权限补丁未完全匹配：{exc}', file=sys.stderr)
+        patch_file(router, rules_240_chat(), [CHAT_DECL], 'const __DBF_CHAT__=')
+        patch_file(chat, [(
+            'async function eo(e,t,r){let i={};t.permission&&',
+            'async function eo(e,t,r){let i={};__DBF&&(t.permission=__DBF);'
+            '__DBF_CHAT__&&(t.permission="ask_always");t.permission&&', 1,
+        )], [PERM_DECL, CHAT_DECL], '__DBF&&(t.permission=__DBF);__DBF_CHAT__')
+    elif version >= (2, 39):
         # 权限补丁可能因上游结构变化单独失配；问答补丁仍必须严格成功。
         try:
             patch_file(router, rules_239_permission(), [PERM_DECL], 'const __DBF=')

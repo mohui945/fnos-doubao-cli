@@ -47,7 +47,7 @@ cmd/main ──┬─ 有可用 Node.js ─→ node server/server.js  ──┬�
 ## 目录结构
 
 ```
-manifest                应用元数据（appname=doubao, display_name=逗包 CLI, version=2.39.1）
+manifest                应用元数据（appname=doubao, display_name=逗包 CLI, version=2.40.2）
 ICON.PNG / ICON_256.PNG 应用图标（豆包官方图标）
 cmd/                    生命周期脚本（install / upgrade / uninstall / config / main）
 config/privilege        run-as: root（需要读写 NAS 卷并启动 ttyd）
@@ -128,7 +128,7 @@ scripts/make-icons.py   生成图标
 - 问答不使用管理面板的三档权限，也不使用 `always_allow`；它固定为 `ask_always` 并在审批层过滤。
 
 **版本门槛**：2.37.2 没有 ACP，问答页会显示“需要升级”。请到「管理 → 上游升级」升级到
-2.39.1 或更高版本；终端与 SSH 命令仍可继续使用。2.39.1 的补丁锚点已做幂等校验，
+2.39.1 或更高版本；终端与 SSH 命令仍可继续使用。2.39.1 / 2.40.2 的补丁锚点已做幂等校验，
 但未来上游若改变内部结构，问答会停止启动并提示适配，不会静默退化为完整 Agent。
 
 **验收边界**：工具名单来自 2.39.1 运行时内部名称，已用模拟 ACP 验证审批过滤与进程状态机；
@@ -172,7 +172,7 @@ cd doubao-fpk
 
 - npm 包：`@bytedance/doubao-cli`（仅包含安装脚本与 `artifacts.json`）
 - 实际运行时：`https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao_cli/<ver>/doubao-cli-<ver>-linux-x64-signed.tar.gz`
-- 安装包内置 2.39.1，避免安装时联网下载，也不依赖 npm 的 postinstall。
+- 安装包内置 2.40.2，避免安装时联网下载，也不依赖 npm 的 postinstall。
 
 **方式一（推荐）**：桌面「管理 → 上游升级」点「检查更新 → 一键升级」。
 运行时下载校验后装到 `/vol1/@appdata/doubao/runtime/<version>`，`current` 软链原子切换，
