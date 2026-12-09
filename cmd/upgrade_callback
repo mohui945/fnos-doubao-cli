@@ -4,12 +4,15 @@
 LOG_FILE="${TRIM_PKGVAR}/install.log"
 mkdir -p "${TRIM_PKGVAR}" 2>/dev/null
 
-if [ ! -x "${TRIM_APPDEST}/runtime/doubao" ]; then
-    echo "豆包 CLI 运行时缺失：${TRIM_APPDEST}/runtime/doubao" > "${TRIM_TEMP_LOGFILE}"
+RUNTIME_BIN="${TRIM_APPDEST}/runtime/doubao"
+[ -x "${RUNTIME_BIN}" ] || RUNTIME_BIN="${TRIM_PKGVAR}/runtime/current/doubao"
+if [ ! -x "${RUNTIME_BIN}" ]; then
+    echo "豆包 CLI 运行时缺失：内置目录与 ${TRIM_PKGVAR}/runtime/current 均不可用" > "${TRIM_TEMP_LOGFILE}"
     exit 1
 fi
 
 chmod 755 "${TRIM_APPDEST}/runtime/doubao" 2>/dev/null
+chmod 755 "${TRIM_APPDEST}/bin/provision-runtime.sh" 2>/dev/null
 chmod 755 "${TRIM_APPDEST}/server/ttyd" 2>/dev/null
 
 if cp -f "${TRIM_APPDEST}/bin/doubao-cli" /usr/local/bin/doubao 2>/dev/null; then
@@ -20,7 +23,7 @@ if cp -f "${TRIM_APPDEST}/bin/doubao-login" /usr/local/bin/doubao-login 2>/dev/n
     chmod 755 /usr/local/bin/doubao-login
 fi
 
-version=$("${TRIM_APPDEST}/runtime/doubao" --version 2>&1 | head -n 1)
+version=$("${RUNTIME_BIN}" --version 2>&1 | head -n 1)
 echo "$(date '+%Y-%m-%d %H:%M:%S') - 升级后版本：${version}" >> "${LOG_FILE}"
 
 . "${TRIM_APPDEST}/bin/resolve-user.sh"

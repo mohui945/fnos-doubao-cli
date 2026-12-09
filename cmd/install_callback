@@ -10,12 +10,16 @@ log_msg() {
 
 log_msg "开始安装后处理：${TRIM_APPDEST}"
 
-if [ ! -x "${TRIM_APPDEST}/runtime/doubao" ]; then
-    echo "豆包 CLI 运行时缺失：${TRIM_APPDEST}/runtime/doubao" > "${TRIM_TEMP_LOGFILE}"
-    exit 1
+RUNTIME_BIN="${TRIM_APPDEST}/runtime/doubao"
+[ -x "${RUNTIME_BIN}" ] || RUNTIME_BIN="${TRIM_PKGVAR}/runtime/current/doubao"
+if [ ! -x "${RUNTIME_BIN}" ]; then
+    # 首次安装且没有预置运行时：允许完成安装，由主服务后台下载。
+    log_msg "内置运行时不存在，将在首次启动后从官方 CDN 下载"
+    RUNTIME_BIN=""
 fi
 
 chmod 755 "${TRIM_APPDEST}/runtime/doubao" 2>/dev/null
+chmod 755 "${TRIM_APPDEST}/bin/provision-runtime.sh" 2>/dev/null
 chmod 755 "${TRIM_APPDEST}/server/ttyd" 2>/dev/null
 chmod 755 "${TRIM_APPDEST}"/bin/* 2>/dev/null
 chmod 644 "${TRIM_APPDEST}/server/server.js" "${TRIM_APPDEST}/ui/index.html" 2>/dev/null
@@ -43,8 +47,12 @@ if cp -f "${TRIM_APPDEST}/bin/doubao-login" /usr/local/bin/doubao-login 2>/dev/n
     log_msg "已安装登录入口 /usr/local/bin/doubao-login"
 fi
 
-version=$("${TRIM_APPDEST}/runtime/doubao" --version 2>&1 | head -n 1)
-log_msg "运行时版本：${version}"
+if [ -n "${RUNTIME_BIN}" ]; then
+    version=$("${RUNTIME_BIN}" --version 2>&1 | head -n 1)
+    log_msg "运行时版本：${version}"
+else
+    log_msg "运行时版本：待首次启动下载"
+fi
 
 # 记录终端运行用户：TRIM_USERNAME 可能是应用服务账号（nologin），需要校验后回退
 . "${TRIM_APPDEST}/bin/resolve-user.sh"

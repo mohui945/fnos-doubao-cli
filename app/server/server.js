@@ -16,7 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn, execFile } = require('child_process');
+const { spawn, execFile, spawn: spawnProcess } = require('child_process');
 const https = require('https');
 const { ChatBroker } = require('./chat-broker');
 const { patchRuntime } = require('./runtime-patch');
@@ -1437,6 +1437,50 @@ async function runUpgrade() {
 }
 
 /* ------------------------------------------------------------------ */
+/* 在线包运行时预置（仅精简安装包需要）                                 */
+/* ------------------------------------------------------------------ */
+
+let provisionStarted = false;
+let provisionPoll = null;
+function provisionRuntimeIfNeeded() {
+  const script = path.join(APP_DEST, 'bin', 'provision-runtime.sh');
+  if (!fs.existsSync(script) || fs.existsSync(path.join(RUNTIME_BUNDLED, 'doubao'))) return;
+  const currentManifest = readJson(path.join(RUNTIME_CURRENT, 'manifest.json'));
+  if (currentManifest && currentManifest.version === '2.40.2') return;
+  if (provisionStarted) return;
+  provisionStarted = true;
+  try {
+    const out = fs.openSync(path.join(APP_VAR, 'runtime-provision.log'), 'a');
+    const child = spawnProcess('/bin/bash', [script], {
+      cwd: APP_VAR,
+      env: { ...process.env, TRIM_APPDEST: APP_DEST, TRIM_PKGVAR: APP_VAR },
+      detached: true,
+      stdio: ['ignore', out, out],
+    });
+    fs.closeSync(out);
+    child.unref();
+    log('已启动后台运行时下载（在线安装包）');
+  } catch (err) {
+    provisionStarted = false;
+    log(`运行时下载启动失败：${err.message}`);
+    return;
+  }
+  if (!provisionPoll) {
+    provisionPoll = setInterval(() => {
+      const version = versionOf(RUNTIME_CURRENT);
+      if (version !== '2.40.2') return;
+      clearInterval(provisionPoll);
+      provisionPoll = null;
+      provisionStarted = false;
+      log('后台运行时已就绪，准备应用补丁并重启问答进程');
+      try { patchRuntime(RUNTIME_CURRENT, { chat: false }); } catch (_) { /* 问答启动时严格校验 */ }
+      chatBroker.restart().catch((err) => log(`运行时就绪后问答重启失败：${err.message}`));
+    }, 10000);
+    provisionPoll.unref();
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 终端反向代理                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -1892,6 +1936,9 @@ server.on('upgrade', (req, socket, head) => {
     }, 30000);
     guardTimer.unref();
     log('后台服务守护已就绪');
+
+    // 精简包：后台下载 2.40.2；已有 current 时终端和问答可先沿用旧版。
+    provisionRuntimeIfNeeded();
 
     // 问答进程常驻；旧运行时会停在“需要升级”，不影响终端。
     chatBroker.guard().catch(() => {});

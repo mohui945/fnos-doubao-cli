@@ -36,6 +36,14 @@ function allowTool(name) {
   return WEB_TOOL_EXACT.has(n);
 }
 
+function runtimeVersion(root) {
+  try {
+    return String(JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8')).version || '');
+  } catch (_) {
+    return '';
+  }
+}
+
 function safeId(value) {
   const id = String(value || '');
   return /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : '';
@@ -222,8 +230,11 @@ class ChatBroker extends EventEmitter {
   runtimeInfo() {
     try {
       const root = this.runtimeDir();
-      const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
-      const version = String(manifest.version || '');
+      let version = runtimeVersion(root);
+      if (root.endsWith(path.join('runtime', 'current')) && version !== '2.40.2') {
+        const target = path.join(path.dirname(root), '2.40.2');
+        if (fs.existsSync(path.join(target, 'doubao'))) version = '2.40.2';
+      }
       if (!atLeast(version, 2, 39)) {
         return {
           version,
@@ -253,6 +264,19 @@ class ChatBroker extends EventEmitter {
   applyRuntimePatch() {
     const root = this.runtimeDir();
     if (this.spawnFile) return { version: 'test', changed: [] };
+    if (runtimeVersion(root) !== '2.40.2') {
+      const staged = path.join(path.dirname(root), '2.40.2');
+      if (fs.existsSync(path.join(staged, 'doubao'))) {
+        const link = path.join(path.dirname(root), 'current.tmp');
+        try {
+          fs.rmSync(link, { force: true });
+          fs.symlinkSync(staged, link);
+          fs.renameSync(link, root);
+        } catch (err) {
+          this.log(`切换 2.40.2 运行时失败：${err.message}`);
+        }
+      }
+    }
     fs.accessSync(path.join(root, 'doubao'), fs.constants.X_OK);
     const result = patchRuntime(root, { chat: true });
     if (result.permissionError) {
