@@ -57,6 +57,16 @@ mkdir -p "${TRIM_PKGVAR}/home/root" 2>/dev/null
 chmod 700 "${TRIM_PKGVAR}/home/root" 2>/dev/null
 [ -n "${TRIM_USERNAME:-}" ] && mkdir -p "${TRIM_PKGVAR}/home/${TRIM_USERNAME}" 2>/dev/null
 
+# 升级默认重新扫码：CLI 的设备会话密钥不能跨进程复用，升级后继续读旧凭证只会得到
+# auth_unavailable（连 doubao login 都被挡住）。这里在升级收尾时备份并作废旧凭证，
+# 让 CLI 直接回到 login_required，用户打开终端扫码即可。
+if [ -f "${TRIM_APPDEST}/bin/login-state.sh" ]; then
+    . "${TRIM_APPDEST}/bin/login-state.sh"
+    export DB_VAR="${TRIM_PKGVAR}"
+    db_reset_login
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - 升级收尾：已作废旧登录凭据，默认重新扫码" >> "${LOG_FILE}"
+fi
+
 # 清理升级残留：pid 对应进程已不在时，删掉 pid 与 socket，避免「已在运行」假阳性挡住启动
 PID_FILE="${TRIM_PKGVAR}/doubao.pid"
 SOCK_PATH="${TRIM_APPDEST}/${GATEWAY_SOCKET:-doubao.sock}"

@@ -221,6 +221,9 @@
   .ver-row .v { padding: 3px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line); }
   .ver-row .v.new { border-color: #3f5b96; color: #cfdcff; }
   .ver-row .arrow { color: var(--sub); }
+  .ver-note { margin-top: 9px; font-size: 11.5px; line-height: 1.6; color: var(--sub); word-break: break-all; }
+  .ver-note.good { color: #7ee3a5; }
+  .ver-note.bad { color: #ff9b9b; }
   .progress { height: 5px; border-radius: 99px; background: #10131a; overflow: hidden; margin-top: 14px; display: none; }
   .progress.on { display: block; }
   .progress .bar { height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, #4a7bf0, #7ba4ff); transition: width .35s ease; }
@@ -439,6 +442,7 @@
             <span class="arrow">→</span>
             <span class="v new" id="vNew">待检查</span>
           </div>
+          <div class="ver-note" id="vNewNote"></div>
           <div class="progress" id="progWrap"><div class="bar" id="progBar"></div></div>
           <div class="progress-text" id="progText"></div>
           <div class="btn-row">
@@ -580,14 +584,50 @@
     if (document.activeElement !== $('wdInput')) $('wdInput').value = s.workdir || '';
 
     $('vCur').textContent = s.activeVersion || '未知';
-    if (s.latest) {
-      $('vNew').textContent = s.latest;
-      $('vNew').classList.toggle('new', s.latest !== s.activeVersion);
-      $('btnUpgrade').disabled = (s.latest === s.activeVersion) || upgradingRunning(s);
-      $('btnUpgrade').textContent = s.latest === s.activeVersion ? '已是最新' : '一键升级';
-    }
+    renderUpstream(s);
     renderProgress(s.upgrade);
     renderService(s.service);
+  }
+
+  /* 上游版本展示：启动后与每天 05:00 由服务端自动检查，结果落盘后再回显到这里。
+     只有「升级」需要用户点，检查本身不打扰。 */
+  function renderUpstream(s) {
+    var vNew = $('vNew');
+    var note = $('vNewNote');
+    s = s || {};
+
+    if (s.latestChecking && !s.latest) {
+      vNew.textContent = '检查中…';
+      vNew.className = 'ver';
+    } else if (s.latest) {
+      vNew.textContent = s.latest;
+      vNew.className = 'ver' + (s.latestIsNew ? ' new' : '');
+      $('btnUpgrade').disabled = !s.latestIsNew || upgradingRunning(s);
+      $('btnUpgrade').textContent = s.latestIsNew ? '一键升级' : '已是最新';
+    } else {
+      vNew.textContent = s.latestError ? '检查失败' : '未检查';
+      vNew.className = 'ver';
+      $('btnUpgrade').disabled = true;
+      $('btnUpgrade').textContent = '一键升级';
+    }
+
+    if (note) {
+      var parts = [];
+      if (s.latestCheckedAt) parts.push('上次检查 ' + fmtTime(s.latestCheckedAt));
+      if (s.latestError) parts.push('原因：' + s.latestError);
+      else if (s.latest && !s.latestIsNew) parts.push('已是最新版本');
+      else if (s.latestIsNew) parts.push('发现新版本，点「一键升级」更新');
+      else parts.push('启动时与每天 05:00 自动检查');
+      note.textContent = parts.join(' · ');
+      note.className = 'ver-note' + (s.latestError ? ' bad' : (s.latestIsNew ? ' good' : ''));
+      note.title = s.latestError || '';
+    }
+  }
+
+  function fmtTime(ms) {
+    var d = new Date(ms);
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
 
   function renderService(svc) {
@@ -608,11 +648,17 @@
     $('svcTag').title = svc.error || '';
 
     var errBox = $('svcError');
-    if (!svc.running && svc.error) {
+    var errText = svc.error || '';
+    if (!svc.running && errText) {
       errBox.style.display = 'block';
-      errBox.textContent = /login_required|未登录/.test(svc.error)
-        ? '需要先登录：请在「终端」里扫码登录，登录后服务任务会自动启动。'
-        : svc.error;
+      if (/还没登录豆包/.test(errText)) {
+        // 后端已按当前运行身份给出准确原因与处置建议，原样展示
+        errBox.textContent = errText;
+      } else if (/login_required|未登录/.test(errText)) {
+        errBox.textContent = '需要先登录：请在「终端」里扫码登录，登录后服务任务会自动启动。';
+      } else {
+        errBox.textContent = errText;
+      }
     } else {
       errBox.style.display = 'none';
       errBox.textContent = '';
@@ -861,14 +907,13 @@
     self.disabled = true;
     self.textContent = '检查中…';
     api('/api/upstream').then(function (r) {
-      $('vNew').textContent = r.latest;
-      $('vNew').classList.toggle('new', r.latest !== (state.status && state.status.activeVersion));
-      if (state.status && r.latest === state.status.activeVersion) toast('当前已是最新版本 ' + r.latest, 'ok');
-      else toast('发现新版本 ' + r.latest, 'ok');
+      if (r.isNew) toast('发现新版本 ' + r.latest, 'ok');
+      else toast('当前已是最新版本 ' + r.latest, 'ok');
       return refresh(true);
     }).catch(function (err) {
-      $('vNew').textContent = '检查失败';
       toast('检查更新失败：' + err.message, 'err');
+      // 失败原因由服务端记在 latestError 里，刷新一次把它显示到版本行下方
+      return refresh(true);
     }).then(function () {
       self.disabled = false;
       self.textContent = '检查更新';
@@ -877,7 +922,7 @@
 
   $('btnUpgrade').addEventListener('click', function () {
     var self = this;
-    var target = $('vNew').textContent;
+    var target = (state.status && state.status.latest) || $('vNew').textContent;
     if (!confirm('确认升级到 ' + target + '？升级期间终端会短暂断开，下载约 240 MB。')) return;
     self.disabled = true;
     api('/api/upgrade', { method: 'POST' }).then(function () {

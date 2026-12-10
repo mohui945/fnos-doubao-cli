@@ -30,8 +30,22 @@ if [ "${MODE}" = "user" ] && [ "$(id -u)" = "0" ]; then
         RUN_USER=$(pick_user)
     fi
     if [ "${RUN_USER}" != "root" ] && is_human_user "${RUN_USER}"; then
-        # 优先使用面板指定的持久 CLI 目录，保证与后台服务任务共用同一份登录态
-        RUN_HOME="${DOUBAO_CLI_HOME:-$(getent passwd "${RUN_USER}" | cut -d: -f6)}"
+        # 与后台服务任务共用同一份 CLI 目录（按运行身份各一份）
+        SHARED_HOME=""
+        if [ -f "${TRIM_APPDEST}/bin/login-state.sh" ]; then
+            . "${TRIM_APPDEST}/bin/login-state.sh"
+            export DB_VAR="${TRIM_PKGVAR}"
+            SHARED_HOME=$(db_identity_home)
+        fi
+        RUN_HOME="${DOUBAO_CLI_HOME:-${SHARED_HOME:-$(getent passwd "${RUN_USER}" | cut -d: -f6)}}"
+
+        # 历史版本以 root 跑过，HOME 里的 .local/share/doubao_cli 可能是 root:root 700。
+        # 不交还给运行用户的话，降权后 CLI 会报 auth_unavailable（无法访问安全存储），
+        # 表现为扫码也失败、服务任务永远起不来。这里在降权前统一修正一次。
+        if [ -f "${TRIM_APPDEST}/bin/login-state.sh" ]; then
+            . "${TRIM_APPDEST}/bin/login-state.sh"
+            DB_VAR="${TRIM_PKGVAR}" db_fix_home_owner "${RUN_USER}" "${RUN_HOME}"
+        fi
 
         # ttyd 以 root 创建 PTY，pts 属主是 root:tty，直接降权后豆包 TUI
         # 打开终端设备会 Permission denied；先把当前 PTY 交给运行用户。
@@ -92,8 +106,18 @@ if [ ! -x "${RUNTIME_DIR}/doubao" ]; then
     exec bash -l
 fi
 
+# 登录态说明：CLI 的设备会话不能跨进程复用，升级/重启后旧凭证只剩一个死状态
+# （auth_unavailable，连 doubao login 都被挡住）。这里先判定：凭证已失效就先作废，
+# 让 CLI 回到 login_required，再走扫码入口，绝不拿旧凭证硬试。
+. "${TRIM_APPDEST}/bin/login-state.sh"
+export DB_HOME="${HOME}"
+LOGIN_STATE=$(db_login_state)
+if [ "${LOGIN_STATE}" = "auth_unavailable" ] || [ "${LOGIN_STATE}" = "store_broken" ]; then
+    db_recover_login "${LOGIN_STATE}"
+    LOGIN_STATE="login_required"
+fi
 # 未登录时，豆包 CLI 会直接退出；这里先走扫码登录
-if "${RUNTIME_DIR}/doubao" auth status 2>&1 | grep -q "login_required"; then
+if [ "${LOGIN_STATE}" != "ok" ]; then
     "${TRIM_APPDEST}/bin/login"
 fi
 
