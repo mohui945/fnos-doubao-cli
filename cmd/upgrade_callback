@@ -4,12 +4,15 @@
 LOG_FILE="${TRIM_PKGVAR}/install.log"
 mkdir -p "${TRIM_PKGVAR}" 2>/dev/null
 
-if [ ! -x "${TRIM_APPDEST}/runtime/doubao" ]; then
-    echo "豆包 CLI 运行时缺失：${TRIM_APPDEST}/runtime/doubao" > "${TRIM_TEMP_LOGFILE}"
+RUNTIME_BIN="${TRIM_APPDEST}/runtime/doubao"
+[ -x "${RUNTIME_BIN}" ] || RUNTIME_BIN="${TRIM_PKGVAR}/runtime/current/doubao"
+if [ ! -x "${RUNTIME_BIN}" ]; then
+    echo "豆包 CLI 运行时缺失：内置目录与 ${TRIM_PKGVAR}/runtime/current 均不可用" > "${TRIM_TEMP_LOGFILE}"
     exit 1
 fi
 
 chmod 755 "${TRIM_APPDEST}/runtime/doubao" 2>/dev/null
+chmod 755 "${TRIM_APPDEST}/bin/provision-runtime.sh" 2>/dev/null
 chmod 755 "${TRIM_APPDEST}/server/ttyd" 2>/dev/null
 
 if cp -f "${TRIM_APPDEST}/bin/doubao-cli" /usr/local/bin/doubao 2>/dev/null; then
@@ -20,7 +23,7 @@ if cp -f "${TRIM_APPDEST}/bin/doubao-login" /usr/local/bin/doubao-login 2>/dev/n
     chmod 755 /usr/local/bin/doubao-login
 fi
 
-version=$("${TRIM_APPDEST}/runtime/doubao" --version 2>&1 | head -n 1)
+version=$("${RUNTIME_BIN}" --version 2>&1 | head -n 1)
 echo "$(date '+%Y-%m-%d %H:%M:%S') - 升级后版本：${version}" >> "${LOG_FILE}"
 
 . "${TRIM_APPDEST}/bin/resolve-user.sh"
@@ -56,6 +59,16 @@ fi
 mkdir -p "${TRIM_PKGVAR}/home/root" 2>/dev/null
 chmod 700 "${TRIM_PKGVAR}/home/root" 2>/dev/null
 [ -n "${TRIM_USERNAME:-}" ] && mkdir -p "${TRIM_PKGVAR}/home/${TRIM_USERNAME}" 2>/dev/null
+
+# 升级默认重新扫码：CLI 的设备会话密钥不能跨进程复用，升级后继续读旧凭证只会得到
+# auth_unavailable（连 doubao login 都被挡住）。这里在升级收尾时备份并作废旧凭证，
+# 让 CLI 直接回到 login_required，用户打开终端扫码即可。
+if [ -f "${TRIM_APPDEST}/bin/login-state.sh" ]; then
+    . "${TRIM_APPDEST}/bin/login-state.sh"
+    export DB_VAR="${TRIM_PKGVAR}"
+    db_reset_login
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - 升级收尾：已作废旧登录凭据，默认重新扫码" >> "${LOG_FILE}"
+fi
 
 # 清理升级残留：pid 对应进程已不在时，删掉 pid 与 socket，避免「已在运行」假阳性挡住启动
 PID_FILE="${TRIM_PKGVAR}/doubao.pid"

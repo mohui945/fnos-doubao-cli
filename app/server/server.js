@@ -16,8 +16,21 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn, execFile } = require('child_process');
+const { spawn, execFile, execSync, execFileSync, spawn: spawnProcess } = require('child_process');
 const https = require('https');
+const dns = require('dns');
+const { ChatBroker } = require('./chat-broker');
+const { patchRuntime } = require('./runtime-patch');
+
+/* 这台 NAS 的 IPv6 出口不通，而 DNS 常把一堆 IPv6 地址排在 IPv4 前面。
+ * Node 会按返回顺序只连第一个地址，于是 https 请求一直挂到超时——
+ * 表现就是「检查更新」永远失败、升级下载也起不来（curl 有 happy-eyeballs 所以正常）。
+ * 把 IPv4 排到前面；解析结果里没有 IPv4 时仍会自动回退到 IPv6。 */
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch (_) {
+  /* 老版本 Node 不支持，忽略 */
+}
 
 const APP_DEST = process.env.TRIM_APPDEST || '/var/apps/doubao/target';
 const APP_VAR = process.env.TRIM_PKGVAR || '/var/apps/doubao/var';
@@ -469,6 +482,14 @@ function permissionMode() {
   return PERMISSION_MODES.includes(v) ? v : 'ask_risky';
 }
 
+// always_allow 时 CLI 仍按客户端下发的档位走沙箱，只有 --dangerously-bypass-approvals-and-sandbox
+// 才会请求不受限的网络与文件访问（与 --permission-mode 互斥，故两者只能二选一）。
+function permArgs(perm) {
+  return perm === 'always_allow'
+    ? ['--dangerously-bypass-approvals-and-sandbox']
+    : ['--permission-mode', perm];
+}
+
 function writePermissionMode(mode) {
   if (!PERMISSION_MODES.includes(mode)) throw new Error('权限档位不合法');
   writeSetting('permission-mode', mode);
@@ -658,7 +679,17 @@ function startTtyd() {
 
     const cfg = settings();
     let workdir = cfg.workdir;
-    if (!fs.existsSync(workdir) || !fs.statSync(workdir).isDirectory()) workdir = '/vol1';
+    let workdirWarning = '';
+    // 工作目录失效时不再静默回退：记录原因，并传给终端一起显示，避免面板与实际目录不一致
+    const dirOk = (p) => {
+      try { return fs.statSync(p).isDirectory(); } catch (_) { return false; }
+    };
+    if (!dirOk(workdir)) {
+      const reason = fs.existsSync(workdir) ? '不是一个文件夹' : '不存在或无法访问';
+      workdirWarning = `工作目录 ${cfg.workdir} ${reason}，已临时回退 /vol1`;
+      log(`警告：${workdirWarning}`);
+      workdir = dirOk('/vol1') ? '/vol1' : '/';
+    }
 
     try {
       fs.rmSync(TTYD_SOCK, { force: true });
@@ -678,7 +709,7 @@ function startTtyd() {
       '-t',
       'theme={"background":"#101216","foreground":"#E8E8EA","cursor":"#5B8CFF","selectionBackground":"#2A3550","black":"#1A1D23","red":"#FF6B6B","green":"#4ED27F","yellow":"#F2C94C","blue":"#5B8CFF","magenta":"#C084FC","cyan":"#4DD0E1","white":"#D8D8DC","brightBlack":"#5A5F6B","brightRed":"#FF8A8A","brightGreen":"#6FE39A","brightYellow":"#FFDD6B","brightBlue":"#7EA6FF","brightMagenta":"#D6A5FF","brightCyan":"#7DE6F2","brightWhite":"#FFFFFF"}',
       '--', TERM_BIN,
-      '--permission-mode', cfg.permission,
+      ...permArgs(cfg.permission),
     ];
 
     try { ensureUserSkills(); } catch (_) { /* ignore */ }
@@ -690,6 +721,7 @@ function startTtyd() {
         TRIM_APPDEST: APP_DEST,
         TRIM_PKGVAR: APP_VAR,
         DOUBAO_WORKSPACE: workdir,
+        DOUBAO_WORKDIR_WARNING: workdirWarning,
         DOUBAO_PERMISSION_MODE: cfg.permission,
         HOME: cliHome(serviceIdentity().user),
         DOUBAO_CLI_HOME: cliHome(serviceIdentity().user),
@@ -773,33 +805,103 @@ function doubaoBin() {
 // 豆包的登录态、日志、键文件都落在 $HOME/.local/share/doubao_cli。
 // 若沿用 /root 或 /tmp，升级、重启、系统清理 /tmp 都会让登录态消失（曾实测报 login_required）。
 // 因此统一固定到持久化的应用数据目录，服务任务与终端共用同一份登录态。
+/* 历史版本以 root 身份跑过（ROOT 模式或安装收尾），$HOME 下的 .local/share/doubao_cli
+ * 可能变成 root:root 700。之后切回普通用户，CLI 连目录都进不去，只会报
+ *   auth_unavailable：无法访问用于保存设备身份的安全存储
+ * 这个死状态连 doubao login 都被挡住，用户看到的就是「扫码也失败、服务任务起不来」。
+ * 这里把关键目录交还给运行用户；每个 HOME 在本进程生命周期内只做一次。
+ */
+const homeOwnerFixed = new Set();
+
+function fixHomeOwner(user, home) {
+  if (!user || user === 'root') return;
+  // 共用 HOME 之后同一个目录会在两种身份间来回切换，缓存键必须带上身份，
+  // 否则切回普通用户时会被「已修过」的缓存挡住，登录态又变成读不到。
+  const key = `${user}:${home}`;
+  if (homeOwnerFixed.has(key)) return;
+  homeOwnerFixed.add(key);
+  let uid = 0;
+  let gid = 0;
+  try {
+    const line = fs
+      .readFileSync('/etc/passwd', 'utf8')
+      .split('\n')
+      .find((l) => l.split(':')[0] === user);
+    if (!line) return;
+    uid = Number(line.split(':')[2]);
+    gid = Number(line.split(':')[3]);
+    if (!Number.isFinite(uid) || !Number.isFinite(gid)) return;
+  } catch (_) {
+    return;
+  }
+  const targets = ['', '.local', '.local/share/doubao_cli', '.cache', '.config', '.pki', '.dbus', 'Doubao']
+    .map((sub) => (sub ? path.join(home, sub) : home));
+  let fixed = false;
+  for (const target of targets) {
+    try {
+      if (!fs.existsSync(target)) continue;
+      // 登录态文件在 .local/share/doubao_cli 里埋得比较深，那里要看 5 层；
+      // 其他目录只看两层就够判断，避免对 2G+ 目录做无谓递归。
+      const depth = target.endsWith('doubao_cli') ? '5' : '2';
+      const probe = execFileSync(
+        'find',
+        [target, '-maxdepth', depth, '(', '-user', 'root', '-o', '-group', 'root', ')', '-print', '-quit'],
+        { encoding: 'utf8', timeout: 30000 },
+      );
+      if (!String(probe || '').trim()) continue;
+      execFileSync('chown', ['-R', `${uid}:${gid}`, target], { timeout: 120000 });
+      fixed = true;
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  if (fixed) log(`已把 ${home} 下被 root 占用的目录交还给 ${user}`);
+}
+
+/* CLI 数据目录：一个运行身份一份 HOME。
+ *
+ * 曾经（v2.39.14/2.39.15）试过让 ROOT 与普通用户共用 home/shared，依据是
+ * 「设备身份存在 $HOME/.local/share/doubao_cli 里」。实测结论相反：
+ *   1) device_id 由运行身份（uid）派生，与 HOME 路径无关 ——
+ *      全新空 HOME 用 root 跑得到 1140609018574345，用普通用户跑得到 735988746337321，
+ *      同一台机器、同一个空目录，id 只随 uid 变；所以换 HOME 并不会换设备号；
+ *   2) CLI 的安全存储（keys/ + doubao-cli-pc-login/device）在生成它的 uid 之外打不开，
+ *      一律报 store_error=3 / 「无法访问用于保存设备身份的安全存储」。
+ * 于是共用唯一一份 HOME 必然让另一个身份直接读不了登录态，只能拆回去。
+ * 真正会让账号里多出一台设备的动作只有一个：换运行身份（换 uid）。
+ * 目录归属由 fixHomeOwner 兜住历史 root 属主文件。 */
 function cliHome(user) {
-  const name = user === 'root' ? 'root' : user;
+  const name = user || 'root';
   const dir = path.join(APP_VAR, 'home', name);
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    fs.chmodSync(dir, 0o700);
   } catch (_) {
     /* ignore */
   }
-  if (user !== 'root') {
+  let owner = { uid: 0, gid: 0 };
+  if (name !== 'root') {
+    owner = null;
     try {
       const entry = fs
         .readFileSync('/etc/passwd', 'utf8')
         .split('\n')
-        .find((line) => line.split(':')[0] === user);
+        .find((line) => line.split(':')[0] === name);
       if (entry) {
         const uid = Number(entry.split(':')[2]);
         const gid = Number(entry.split(':')[3]);
-        if (Number.isFinite(uid) && Number.isFinite(gid)) {
-          fs.chownSync(dir, uid, gid);
-          fs.chmodSync(dir, 0o700);
-        }
+        if (Number.isFinite(uid) && Number.isFinite(gid)) owner = { uid, gid };
       }
     } catch (_) {
       /* ignore */
     }
   }
+  try {
+    if (owner) fs.chownSync(dir, owner.uid, owner.gid);
+    fs.chmodSync(dir, 0o700);
+  } catch (_) {
+    /* ignore */
+  }
+  if (name !== 'root') fixHomeOwner(name, dir);
   return dir;
 }
 
@@ -937,16 +1039,50 @@ function workdirOrTmp() {
   return '/tmp';
 }
 
+/* ---------- 独立问答（ACP 常驻进程） ---------- */
+
+const chatBroker = new ChatBroker({
+  appDest: APP_DEST,
+  appVar: APP_VAR,
+  log,
+  identity: () => serviceIdentity(),
+  runtimeDir: () => activeRuntime(),
+  permissionMode: () => permissionMode(),
+});
+
+function chatStatus() {
+  chatBroker.syncIdentity();
+  return chatBroker.status();
+}
+
 function serviceArgv(extra, mode) {
   const bin = doubaoBin();
-  const id = serviceIdentity(mode);
-  if (id.user === 'root') return { file: bin, args: extra, env: null };
+  // mode 既可以是 'root'/'user'，也可以直接传身份对象，便于跨身份探测
+  const id = mode && typeof mode === 'object' ? mode : serviceIdentity(mode);
+  if (id.user === 'root') {
+    // 必须显式传 HOME：面板进程本身常常没有 HOME（实测 /proc/<panel>/environ 里就没有），
+    // 不传则 CLI 找不到 $HOME/.local/share/doubao_cli 里的登录态，直接报 login_required / auth_unavailable。
+    // 终端与后台服务必须用同一份 HOME，登录态才能共用。
+    return {
+      file: bin,
+      args: extra,
+      env: {
+        ...process.env,
+        HOME: id.home,
+        DOUBAO_CLI_HOME: id.home,
+        USER: 'root',
+        LOGNAME: 'root',
+        PATH: '/usr/local/bin:/usr/bin:/bin',
+      },
+    };
+  }
   return {
     file: 'runuser',
     args: [
       '-u', id.user, '--',
       'env',
       `HOME=${id.home}`,
+      `DOUBAO_CLI_HOME=${id.home}`,
       `USER=${id.user}`,
       `LOGNAME=${id.user}`,
       'PATH=/usr/local/bin:/usr/bin:/bin',
@@ -972,27 +1108,306 @@ function parseServiceStatus(text) {
   return { running, pid: pid ? Number(pid) : 0, uptime: uptime.trim() };
 }
 
+/* 以进程为准：CLI 的控制 socket 建在 /tmp/dcli-<uid>，目录缺失或被清掉时
+ * `--service-status` 会答「未开启」，而 --service-start 又因实例锁报 conflict。
+ * 这时候直接扫进程表，看到守护进程就当它在跑，面板不会再误显示「已停止」。 */
+function daemonPids(onlySelf) {
+  const pids = [];
+  const selfPath = path.join(APP_DEST, 'runtime', 'doubao');
+  try {
+    for (const name of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue;
+      let cmd = '';
+      try {
+        cmd = fs.readFileSync(`/proc/${name}/cmdline`, 'utf8').replace(/\0/g, ' ');
+      } catch (_) {
+        continue;
+      }
+      // 必须是「可执行文件本身 + --type=service-daemon」，避免把命令行里带这些字的 shell 误判成守护进程
+      const argv0 = cmd.trim().split(/\s+/)[0] || '';
+      if (!/^\/\S*\/runtime\/doubao$/.test(argv0)) continue;
+      if (!cmd.includes('--type=service-daemon')) continue;
+      // onlySelf：清理时必须限定在本应用的运行时可执行文件，别误杀别的实例
+      if (onlySelf && argv0 !== selfPath) continue;
+      pids.push(Number(name));
+    }
+  } catch (_) {
+    /* ignore */
+  }
+  return pids;
+}
+
+function pidUptime(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    const startTicks = Number(rest[19]);
+    const upSec = Number(fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
+    const sec = Math.max(0, upSec - startTicks / 100);
+    return `${Math.floor(sec / 3600)} 小时 ${Math.floor((sec % 3600) / 60)} 分`;
+  } catch (_) {
+    return '';
+  }
+}
+
+/* CLI 的本地控制 socket 目录 /tmp/dcli-<uid>，启动前确保存在，避免 errno=2 */
+function socketDir(id) {
+  const uid = id.user === 'root'
+    ? '0'
+    : String(execSync(`id -u ${JSON.stringify(id.user)}`).toString().trim());
+  return { uid, dir: path.join('/tmp', `dcli-${uid}`) };
+}
+
+function ensureSocketDir(id) {
+  try {
+    const { uid, dir } = socketDir(id);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      try { fs.chownSync(dir, Number(uid), 0); } catch (_) { /* ignore */ }
+      log(`已创建控制 socket 目录 ${dir}`);
+    }
+  } catch (err) {
+    log(`创建控制 socket 目录失败：${err.message}`);
+  }
+}
+
+/* 进程被杀之后 /tmp 里会留下连不上的 socket 文件。CLI 看到同名 socket 会先去连，
+ * 连不上就当成「安全存储打不开」报 auth_unavailable —— 登录态明明还在，却被
+ * 一个残留文件挡住。这里只删连不上的那类，活着的 socket 一概不动。 */
+function socketConnectable(p) {
+  return new Promise((resolve) => {
+    const s = net.connect(p);
+    const done = (v) => { try { s.destroy(); } catch (_) { /* ignore */ } resolve(v); };
+    s.once('connect', () => done(true));
+    s.once('error', () => done(false));
+    s.setTimeout(1000, () => done(false));
+  });
+}
+
+async function cleanStaleSockets(id) {
+  let removed = 0;
+  try {
+    const { dir } = socketDir(id);
+    if (!fs.existsSync(dir)) return 0;
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.sock')) continue;
+      const p = path.join(dir, name);
+      // eslint-disable-next-line no-await-in-loop
+      if (await socketConnectable(p)) continue;
+      try {
+        fs.rmSync(p, { force: true });
+        removed += 1;
+        log(`已清理失效的控制 socket ${p}`);
+      } catch (_) { /* ignore */ }
+    }
+  } catch (err) {
+    log(`清理控制 socket 失败：${err.message}`);
+  }
+  return removed;
+}
+
+/* 手机端/桌面客户端新会话的目录由 CLI 硬编码在 $HOME/Doubao/chats 下，设备侧没有参数能覆盖
+ * （--service-start 与 -C 互斥，实测 invalid_arguments）。这里调用脚本把它换成指向
+ * <工作目录>/Doubao/chats 的符号链接，让客户端会话也落在面板选定的目录里。 */
+function syncClientWorkspace() {
+  const script = path.join(APP_DEST, 'bin', 'sync-client-workspace.sh');
+  if (!fs.existsSync(script)) return;
+  try {
+    execFileSync(script, {
+      env: { ...process.env, TRIM_PKGVAR: APP_VAR, TRIM_APPDEST: APP_DEST },
+      timeout: 60000,
+      stdio: 'ignore',
+    });
+  } catch (err) {
+    log(`客户端会话目录同步失败：${err.message}`);
+  }
+}
+
+/* 登录态是磁盘上成对的两份东西：
+ *   keys/                  设备身份的加密密钥
+ *   doubao-cli-pc-login/   登录助手写下的账号、设备号、会话记录
+ * 只要这一对在且相互匹配，进程全部退出、/tmp 被清空、应用升级重启都不影响，
+ * 下一次 CLI 自己就能恢复（已实测：kill 掉全部 doubao 进程、socket 目录清空后
+ * 原样放回这对目录，--list 立刻能拉到会话，无需重新扫码）。
+ * 反过来，任何一方被删或被单独重建，CLI 都打不开安全存储，报 auth_unavailable，
+ * 那时只能重新扫码。旧版本在启动失败时会把 pc-login 挪走再生成一份新的，恰好
+ * 亲手制造了这个死局，所以这里改成：只诊断、只拷贝快照、绝不移动。 */
+function loginDirs(id) {
+  const base = path.join(cliHome(id.user), '.local', 'share', 'doubao_cli');
+  return {
+    base,
+    keys: path.join(base, 'keys'),
+    pcLogin: path.join(base, 'doubao-cli-pc-login'),
+  };
+}
+
+function loginPairState(id) {
+  const d = loginDirs(id);
+  const keys = fs.existsSync(d.keys);
+  const pcLogin = fs.existsSync(d.pcLogin);
+  return { keys, pcLogin, ok: keys && pcLogin, base: d.base };
+}
+
+/* 作废旧登录凭据（先备份再删除），让 CLI 回到 login_required。
+ * 升级/重启后旧会话密钥已经用不了，继续拿它去试只会死在 auth_unavailable 上，
+ * 连 doubao login 都出不来。这里统一改成「默认重新扫码」：备份留着可回滚，
+ * 原凭证整体作废，用户扫码即可恢复。 */
+function resetLoginCredentials(id) {
+  try {
+    const st = loginPairState(id);
+    if (!(st.keys || st.pcLogin)) return null;
+    const dir = path.join(APP_VAR, 'login-backup');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+    const backup = path.join(dir, `reset-${id.user}-${stamp}`);
+    fs.mkdirSync(backup, { recursive: true, mode: 0o700 });
+    if (st.keys) execSync(`cp -a ${JSON.stringify(path.join(st.base, 'keys'))} ${JSON.stringify(backup)}/`);
+    if (st.pcLogin) execSync(`cp -a ${JSON.stringify(path.join(st.base, 'doubao-cli-pc-login'))} ${JSON.stringify(backup)}/`);
+    if (st.keys) fs.rmSync(path.join(st.base, 'keys'), { recursive: true, force: true });
+    if (st.pcLogin) fs.rmSync(path.join(st.base, 'doubao-cli-pc-login'), { recursive: true, force: true });
+    const keep = fs.readdirSync(dir).filter((n) => n.startsWith(`reset-${id.user}-`)).sort();
+    while (keep.length > 3) {
+      const old = keep.shift();
+      fs.rmSync(path.join(dir, old), { recursive: true, force: true });
+    }
+    log(`已作废旧登录凭据，备份在 ${backup}，等待重新扫码`);
+    return backup;
+  } catch (err) {
+    log(`作废登录凭据失败：${err.message}`);
+    return null;
+  }
+}
+
+/* 拷贝一份登录态快照（不移动原文件），保留最近 3 份，供出问题时人工回滚 */
+function snapshotLoginState(id) {
+  try {
+    const st = loginPairState(id);
+    if (!st.ok) return null;
+    const dir = path.join(APP_VAR, 'login-snapshots');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+    const dst = path.join(dir, `snap-${id.user}-${stamp}`);
+    fs.mkdirSync(dst, { recursive: true, mode: 0o700 });
+    execSync(`cp -a ${JSON.stringify(path.join(st.base, 'keys'))} ${JSON.stringify(dst)}/`);
+    execSync(`cp -a ${JSON.stringify(path.join(st.base, 'doubao-cli-pc-login'))} ${JSON.stringify(dst)}/`);
+    const keep = fs.readdirSync(dir).filter((n) => n.startsWith(`snap-${id.user}-`)).sort();
+    while (keep.length > 3) {
+      const old = keep.shift();
+      fs.rmSync(path.join(dir, old), { recursive: true, force: true });
+    }
+    log(`登录态快照已保存 ${dst}`);
+    return dst;
+  } catch (err) {
+    log(`保存登录态快照失败：${err.message}`);
+    return null;
+  }
+}
+
+/* 杀掉僵死的守护进程（状态查不到、启动又被它占着锁时用） */
+async function killStaleDaemons() {
+  const pids = daemonPids(true);
+  if (!pids.length) return;
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGTERM');
+      log(`已向僵死的服务进程 ${pid} 发送 SIGTERM`);
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  await delay(2000);
+  for (const pid of daemonPids(true)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+      log(`服务进程 ${pid} 未退出，已 SIGKILL`);
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  await delay(1500);
+}
+
+
+/* 身份探测：面板身份查不到不等于没在跑，服务可能以另一个身份（root / 普通用户）起的。
+ * 这种错位会让面板显示「已停止」，点启动又撞「服务任务已在运行」的 conflict。 */
+function identityList(mode) {
+  const list = [serviceIdentity(mode)];
+  const rootId = { user: 'root', home: cliHome('root') };
+  const user = runUser();
+  const candidates = [rootId];
+  if (user) candidates.push({ user, home: cliHome(user) });
+  for (const c of candidates) {
+    if (!list.some((x) => x.user === c.user)) list.push(c);
+  }
+  return list;
+}
+
+async function queryServiceStatus(id) {
+  const res = await execDoubao(['--service-status'], 15000, id);
+  const parsed = parseServiceStatus(`${res.out}\n${res.errText}`);
+  return { ...parsed, ok: res.ok, error: res.ok ? '' : (res.errText.trim() || '状态查询失败') };
+}
+
+/* 把可能残留的服务任务按所有身份各停一次，供 conflict 自愈使用 */
+async function stopAllIdentities(mode) {
+  for (const id of identityList(mode)) {
+    try {
+      const q = await queryServiceStatus(id);
+      if (!q.running) continue;
+      log(`发现身份 ${id.user} 下的服务任务 pid=${q.pid}，正在停止`);
+      await execDoubao(['--service-stop'], 25000, id);
+      await delay(800);
+    } catch (err) {
+      log(`停止身份 ${id.user} 的服务任务失败：${err.message}`);
+    }
+  }
+  await delay(1000);
+}
+
 async function serviceStatus(fresh, mode) {
   if (!fresh && Date.now() - serviceCache.checkedAt < 5000) return serviceCache;
-  const res = await execDoubao(['--service-status'], 15000, mode);
-  const text = `${res.out}\n${res.errText}`;
-  const parsed = parseServiceStatus(text);
-  if (parsed.running) serviceLastError = '';
+  const primary = serviceIdentity(mode);
+  let result = await queryServiceStatus(primary);
+  // 面板身份说没在跑时，再问一遍另一个身份，避免显示成「已停止」
+  if (!result.running) {
+    for (const other of identityList(mode)) {
+      if (other.user === primary.user) continue;
+      const alt = await queryServiceStatus(other);
+      if (alt.running) {
+        result = { ...alt, viaIdentity: other.user };
+        break;
+      }
+    }
+  }
+  // 状态查询答「未开启」但本应用的守护进程还在：那是身份错位留下的孤儿，占着 socket 名字，
+  // 只有清掉才能正常启动。这里如实标记，交给守护逻辑清理重建，不谎报「运行中」。
+  if (!result.running) {
+    const pids = daemonPids(true);
+    if (pids.length) {
+      result.orphanPid = pids[0];
+      result.orphanUptime = pidUptime(pids[0]);
+    }
+  }
+  if (result.running) serviceLastError = '';
   serviceCache = {
-    ...parsed,
+    ...result,
     checkedAt: Date.now(),
-    error: res.ok ? '' : (res.errText.trim() || '状态查询失败'),
+    error: result.error || '',
   };
   return serviceCache;
 }
 
 // 对外暴露的服务状态（叠加最近一次启动失败原因）
 function serviceView() {
-  return {
+  const view = {
     ...serviceCache,
     error: serviceLastError || serviceCache.error,
     keepalive: keepaliveEnabled(),
   };
+  if (view.orphanPid && !view.running) {
+    view.error = `检测到身份不一致的残留服务进程（PID ${view.orphanPid}），点「立即启动」会自动清理并重建`;
+  }
+  return view;
 }
 
 function keepaliveEnabled() {
@@ -1003,12 +1418,51 @@ function setKeepalive(on) {
   writeSetting('service-keepalive', on ? '1' : '0');
 }
 
+/* 豆包 CLI 的 LocalControl 探测告警（connect.absent / connect.refused）在服务**正常启动**
+ * 时同样会打印，它只表示「此刻连不上已有的共享服务」，是预期内的探测结果。
+ * 历史版本把它当成失败原因显示，反而盖住了真正的问题（未登录 / 参数被拒）。
+ * 这里先滤掉噪音行，只认运行时给出的真实错误码。 */
+const SERVICE_NOISE_LINE = /\[LocalControl\]|connect\.absent|connect\.refused|WARNING:/i;
+const SERVICE_ERROR_LINE =
+  /login_required|auth_unavailable|service_unavailable|invalid_arguments|conflict|未登录|启动失败|error:/i;
+
+function pickServiceError(lines) {
+  const clean = (lines || []).filter((l) => l && !SERVICE_NOISE_LINE.test(l));
+  const real = clean.filter((l) => SERVICE_ERROR_LINE.test(l));
+  const pick = real.length ? real[real.length - 1] : clean[clean.length - 1] || '';
+  return pick.replace(/^\[[^\]]*\]\s*/, '').trim();
+}
+
+/* 服务任务与终端共用同一份登录态（$HOME/.local/share/doubao_cli）。未登录时
+ * `--service-start` 要么回 login_required，要么因为共享服务起不来而静默退出，
+ * 日志里只剩一条 LocalControl 告警，用户根本看不出原因。
+ * 启动前先问一次 auth status，把原因说准；结果缓存 60 秒，免得守护白试太频繁。 */
+const authCache = new Map();
+
+async function authState(id) {
+  const key = `${id.user}:${id.home}`;
+  const hit = authCache.get(key);
+  if (hit && Date.now() - hit.at < 60000) return hit.state;
+  const res = await execDoubao(['auth status'], 15000, id);
+  const text = `${res.out}\n${res.errText}`;
+  const state = {
+    ok: /登录成功/.test(text) && !/login_required|auth_unavailable/.test(text),
+    /* 只有「明确未登录」才拦下启动。auth_unavailable 表示共享服务没起来时读不到安全存储，
+     * 这是可自愈状态（serviceStart 里有清理失效 socket、重置凭据的后手），
+     * 当成「未登录」会把自愈流程挡在门外。 */
+    loginRequired: /login_required|当前未登录/.test(text) && !/auth_unavailable/.test(text),
+    text: text.trim(),
+  };
+  authCache.set(key, { at: Date.now(), state });
+  return state;
+}
+
 /**
  * 启动服务任务。豆包自己会 daemon 化（--type=service-daemon，PPID=1、fd 全指向
  * /dev/null），这里再用 detached spawn 让它落在独立会话：关终端、重开页面、
  * 甚至重启应用都不受影响。
  */
-async function serviceStart() {
+async function serviceStart(retried = false, authRetried = false) {
   try { ensureUserSkills(); } catch (_) { /* ignore */ }
   const st = await serviceStatus(true);
   if (st.running) return st;
@@ -1020,6 +1474,36 @@ async function serviceStart() {
   // 豆包 CLI 的 --service-start 是独占开关，不能与 --permission-mode 等业务参数同时
   // 出现（会报 invalid_arguments，或把前台会话当成服务任务挂住）。权限档位只作用于
   // 交互终端与 -p 批处理，服务任务保持原样启动，客户端也传不进权限参数。
+  // 服务任务只接受 --service-start：实测再加上 --dangerously-bypass-approvals-and-sandbox
+  // 会被运行时判定为 invalid_arguments（服务模式本身不走这套授权）。档位仍经
+  // DOUBAO_PERMISSION_MODE 传给运行时，桌面终端才用 bypass 参数。
+  // 启动前确保控制 socket 目录存在（/tmp 会被清，缺了就会 status 查不到、start 又 conflict）
+  for (const one of identityList()) ensureSocketDir(one);
+
+  // 走到这里说明 CLI 认的服务是「没在跑」，可进程却还在——它多半是用旧身份/旧 HOME 起的，
+  // 占着同一个 socket 名字，新身份既查不到又要撞冲突。先按进程清掉，再干净启动。
+  if (daemonPids(true).length) {
+    log('检测到与当前身份不一致的残留服务进程，先清理再启动');
+    await killStaleDaemons();
+  }
+
+  // 未登录就别白起进程：--service-start 会静默退出，只会往日志里留一条 LocalControl 告警。
+  // 直接把「这个身份没登录」说清楚，用户才知道该扫码还是该切回普通用户。
+  const auth = await authState(id);
+  if (auth.loginRequired) {
+    const who = id.user === 'root' ? 'ROOT' : id.user;
+    const msg = id.user === 'root'
+      ? `服务任务启动失败：当前运行身份（ROOT）还没登录豆包。`
+        + '请到「终端」扫码登录后再点「立即启动」；'
+        + '也可以在上方「运行身份」里切回普通用户（普通用户的登录态通常是好的）'
+      : `服务任务启动失败：当前运行身份（${who}）还没登录豆包。`
+        + '请到「终端」扫码登录，登录完成后服务任务会自动启动';
+    serviceCache = { ...serviceCache, running: false, pid: 0, uptime: '', checkedAt: Date.now() };
+    serviceLastError = msg;
+    log(`服务任务未启动：身份 ${id.user} 未登录（HOME=${id.home}）`);
+    throw new Error(msg);
+  }
+
   const args = id.user === 'root'
     ? ['--service-start']
     : ['-u', id.user, '--', 'env', `HOME=${id.home}`, `USER=${id.user}`, `LOGNAME=${id.user}`,
@@ -1055,18 +1539,46 @@ async function serviceStart() {
     const now = await serviceStatus(true);
     if (now.running) {
       serviceLastError = '';
+      authCache.clear();
       log(`服务任务已启动 pid=${now.pid}`);
       return now;
     }
   }
 
-  // 启动失败：只看本次启动之后写入的日志，避免把历史里成功启动的行当成失败原因
+  // 启动失败：只看本次启动之后写入的日志，避免把历史里成功启动的行当成失败原因；
+  // LocalControl 探测告警不代表失败（正常启动时同样会打印），必须滤掉。
   const fresh = tailFrom(SERVICE_LOG, startOffset, 14);
   const lines = fresh.split('\n').filter(Boolean);
-  const hit = lines.slice().reverse().find((l) => /login_required|invalid_arguments|未登录|error|失败/i.test(l));
-  const reason = (hit || lines[lines.length - 1] || '').replace(/^\[[^\]]*\]\s*/, '').trim();
+  const reason = pickServiceError(lines);
+
+  // 运行时说「服务任务已在运行」，但状态查询说没在跑：多半是残留进程，或服务实际
+  // 以另一个身份起的。按所有身份各停一次再重试一遍，避免用户看到无解的 conflict。
+  if (!retried && /conflict|已在运行/i.test(`${reason}\n${fresh}`)) {
+    log('服务任务报 conflict，先按所有身份清理残留再重试');
+    await stopAllIdentities();
+    // stop 走 socket，socket 已死的守护进程停不掉，这里按进程兜底清一次
+    if (daemonPids().length) await killStaleDaemons();
+    return serviceStart(true);
+  }
+
   let friendly = reason;
-  if (/login_required/.test(reason)) {
+  if (/auth_unavailable/i.test(reason)) {
+    const st = loginPairState(id);
+    log(`启动失败 auth_unavailable：keys=${st.keys ? '在' : '缺'}，pc-login=${st.pcLogin ? '在' : '缺'}（目录 ${st.base}）`);
+    // 登录文件都在时，先怀疑残留的失效 socket 挡住安全存储：清掉再重试一次
+    if (st.ok && !authRetried) {
+      const removed = await cleanStaleSockets(id);
+      log(`auth_unavailable 自愈：清理失效 socket ${removed} 个后重试启动`);
+      if (removed) return serviceStart(retried, true);
+    }
+    // 仍然读不到就按「升级默认重新扫码」处理：备份后作废旧凭证，让 CLI 回到
+    // login_required，用户扫码即可，不再继续拿旧凭证硬试
+    const snap = st.ok ? snapshotLoginState(id) : null;
+    resetLoginCredentials(id);
+    friendly = '升级/重启后旧登录凭据已作废（快照留在 login-backup，可人工回滚），'
+      + '请到「终端」执行 doubao login 扫码登录，扫码完成后再点「立即启动」';
+    if (snap) log(`作废前快照：${snap}`);
+  } else if (/login_required/.test(reason)) {
     friendly = '当前身份还没登录豆包，先在「终端」里完成扫码登录（doubao login），再点「立即启动」';
   } else if (/invalid_arguments/.test(reason)) {
     friendly = '运行时拒绝了启动参数（invalid_arguments），请更新到最新版本应用后再试';
@@ -1078,14 +1590,21 @@ async function serviceStart() {
 }
 
 async function serviceStop(mode) {
-  const st = await serviceStatus(true, mode);
-  if (!st.running) return st;
-  await execDoubao(['--service-stop'], 25000, mode);
-  await delay(500);
-  const after = await serviceStatus(true, mode);
-  if (after.running) throw new Error('服务任务未能停止');
-  log('服务任务已停止');
-  return after;
+  // 服务可能以另一个身份起的，只按面板身份停会停不掉
+  let stopped = false;
+  for (const id of identityList(mode)) {
+    const st = await queryServiceStatus(id);
+    if (!st.running) continue;
+    await execDoubao(['--service-stop'], 25000, id);
+    await delay(600);
+    const after = await queryServiceStatus(id);
+    if (after.running) throw new Error(`服务任务未能停止（身份 ${id.user}）`);
+    stopped = true;
+    log(`服务任务已停止（身份 ${id.user}）`);
+  }
+  const final = await serviceStatus(true, mode);
+  if (stopped) serviceLastError = '';
+  return final;
 }
 
 // 守护：未运行且允许常驻时自动拉起，失败按指数退避，避免刷日志
@@ -1098,6 +1617,7 @@ function serviceGuard() {
       return st;
     }
     if (!keepaliveEnabled()) return st;
+    if (st.orphanPid) log(`发现身份不一致的残留服务进程 ${st.orphanPid}，清理后重建`);
     log('服务任务未运行，按「保持后台运行」自动拉起');
     try {
       const started = await serviceStart();
@@ -1265,6 +1785,97 @@ let upstream = { version: '', url: '', sha256: '', root: '', size: 0, checkedAt:
 let upgrade = { state: 'idle', percent: 0, message: '', version: '', error: '' };
 let upgrading = false;
 
+/* 上游检查结果要能跨重启保留：上次查到的版本、检查时间、失败原因都落盘，
+ * 面板打开时先显示上次结果，不必每次都等网络。 */
+const UPSTREAM_FILE = path.join(APP_VAR, 'upstream.json');
+let upstreamError = '';
+let upstreamChecking = false;
+
+function cmpVer(a, b) {
+  const norm = (v) => String(v || '').split(/[-+]/)[0].split('.').map((x) => parseInt(x, 10) || 0);
+  const A = norm(a);
+  const B = norm(b);
+  for (let i = 0; i < Math.max(A.length, B.length); i += 1) {
+    const d = (A[i] || 0) - (B[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+function loadUpstreamCache() {
+  const saved = readJson(UPSTREAM_FILE);
+  if (!saved) return;
+  if (saved.info && typeof saved.info === 'object') upstream = { ...upstream, ...saved.info };
+  upstreamError = typeof saved.error === 'string' ? saved.error : '';
+}
+
+function saveUpstreamCache() {
+  try {
+    fs.writeFileSync(
+      UPSTREAM_FILE,
+      JSON.stringify({ info: upstream, error: upstreamError, at: Date.now() }),
+      { mode: 0o644 },
+    );
+  } catch (err) {
+    log(`保存上游检查结果失败：${err.message}`);
+  }
+}
+
+/**
+ * 跑一次上游检查。失败只记原因、不抛给调用方（自动检查不该打扰用户），
+ * 手动点「检查更新」时再看 upstreamError 决定返回码。
+ */
+async function runUpstreamCheck(reason) {
+  if (upstreamChecking) return { ok: false, error: '检查正在进行中' };
+  upstreamChecking = true;
+  const started = Date.now();
+  try {
+    const info = await checkUpstream();
+    upstreamError = '';
+    const active = runtimeInfo().activeVersion;
+    if (cmpVer(info.version, active) > 0) {
+      log(`上游检查（${reason}）：发现新版本 ${info.version}（当前 ${active}）`);
+    } else {
+      log(`上游检查（${reason}）：已是最新 ${info.version}（当前 ${active}）`);
+    }
+    return { ok: true, info };
+  } catch (err) {
+    upstreamError = err.message;
+    log(`上游检查（${reason}）失败（${Date.now() - started}ms）：${err.message}`);
+    return { ok: false, error: err.message };
+  } finally {
+    upstreamChecking = false;
+    saveUpstreamCache();
+  }
+}
+
+/* 自动检查：应用启动后跑一次；此后每天 05:00 跑一次。
+ * 只做「检查」，升级仍然要用户自己点——大版本下载 240 MB，不能替用户决定。 */
+function scheduleUpstreamChecks() {
+  const boot = setTimeout(() => {
+    runUpstreamCheck('启动').catch(() => {});
+  }, 10000);
+  boot.unref();
+
+  const planNext = () => {
+    const now = new Date();
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 5, 0, 0, 0);
+    if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+    const timer = setTimeout(() => {
+      runUpstreamCheck('每日 05:00').catch(() => {});
+      planNext();
+    }, next.getTime() - now.getTime());
+    timer.unref();
+    const pad = (n) => String(n).padStart(2, '0');
+    log(
+      `上游自动检查已排程：每天 05:00（下次 ${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(
+        next.getDate(),
+      )} 05:00）`,
+    );
+  };
+  planNext();
+}
+
 async function checkUpstream() {
   const latest = await fetchJson(`${REGISTRY}/${encodeURIComponent(NPM_PKG)}/latest`);
   const version = latest.version;
@@ -1390,12 +2001,17 @@ async function runUpgrade() {
     upgrade.percent = 98;
     upgrade.message = '正在重启终端与后台服务';
     await restartTtyd();
-    // 运行时换了新版本，后台服务要重启才会用上新二进制
+    // 运行时换了新版本，后台服务与问答进程都要重启才会用上新二进制
     try {
       await serviceStop();
       if (keepaliveEnabled()) await serviceStart();
     } catch (err) {
       log(`升级后重启服务任务失败：${err.message}`);
+    }
+    try {
+      await chatBroker.restart();
+    } catch (err) {
+      log(`升级后重启问答进程失败：${err.message}`);
     }
 
     upgrade.state = 'done';
@@ -1410,6 +2026,50 @@ async function runUpgrade() {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
     upgrading = false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 在线包运行时预置（仅精简安装包需要）                                 */
+/* ------------------------------------------------------------------ */
+
+let provisionStarted = false;
+let provisionPoll = null;
+function provisionRuntimeIfNeeded() {
+  const script = path.join(APP_DEST, 'bin', 'provision-runtime.sh');
+  if (!fs.existsSync(script) || fs.existsSync(path.join(RUNTIME_BUNDLED, 'doubao'))) return;
+  const currentManifest = readJson(path.join(RUNTIME_CURRENT, 'manifest.json'));
+  if (currentManifest && currentManifest.version === '2.40.2') return;
+  if (provisionStarted) return;
+  provisionStarted = true;
+  try {
+    const out = fs.openSync(path.join(APP_VAR, 'runtime-provision.log'), 'a');
+    const child = spawnProcess('/bin/bash', [script], {
+      cwd: APP_VAR,
+      env: { ...process.env, TRIM_APPDEST: APP_DEST, TRIM_PKGVAR: APP_VAR },
+      detached: true,
+      stdio: ['ignore', out, out],
+    });
+    fs.closeSync(out);
+    child.unref();
+    log('已启动后台运行时下载（在线安装包）');
+  } catch (err) {
+    provisionStarted = false;
+    log(`运行时下载启动失败：${err.message}`);
+    return;
+  }
+  if (!provisionPoll) {
+    provisionPoll = setInterval(() => {
+      const version = versionOf(RUNTIME_CURRENT);
+      if (version !== '2.40.2') return;
+      clearInterval(provisionPoll);
+      provisionPoll = null;
+      provisionStarted = false;
+      log('后台运行时已就绪，准备应用补丁并重启问答进程');
+      try { patchRuntime(RUNTIME_CURRENT, { chat: false }); } catch (_) { /* 问答启动时严格校验 */ }
+      chatBroker.restart().catch((err) => log(`运行时就绪后问答重启失败：${err.message}`));
+    }, 10000);
+    provisionPoll.unref();
   }
 }
 
@@ -1489,8 +2149,12 @@ async function handleApi(req, res, apiPath) {
       ...runtimeInfo(),
       latest: upstream.version,
       latestCheckedAt: upstream.checkedAt,
+      latestError: upstreamError,
+      latestChecking: upstreamChecking,
+      latestIsNew: !!upstream.version && cmpVer(upstream.version, runtimeInfo().activeVersion) > 0,
       upgrade,
       service: serviceView(),
+      chat: chatStatus(),
       node: process.version,
     });
   }
@@ -1499,6 +2163,9 @@ async function handleApi(req, res, apiPath) {
     const body = await readBody(req);
     const action = String(body.action || '');
     if (action === 'start') {
+      // 用户手动点「立即启动」时一定重新核对登录态，避免被 60 秒缓存挡住
+      authCache.clear();
+      serviceNextTryAt = 0;
       const st = await serviceStart();
       return sendJson(res, 200, { ok: true, service: serviceView() });
     }
@@ -1507,6 +2174,9 @@ async function handleApi(req, res, apiPath) {
       return sendJson(res, 200, { ok: true, service: serviceView() });
     }
     if (action === 'refresh') {
+      // 扫码登录后点刷新：清掉登录态缓存与失败退避，让守护立即重试
+      authCache.clear();
+      serviceNextTryAt = 0;
       const st = await serviceStatus(true);
       return sendJson(res, 200, { ok: true, service: serviceView() });
     }
@@ -1569,25 +2239,39 @@ async function handleApi(req, res, apiPath) {
         /* ignore */
       }
 
+      // 客户端会话目录要跟着新工作目录走（~/Doubao/chats 指向 <workdir>/Doubao/chats）
+      try {
+        syncClientWorkspace();
+      } catch (err) {
+        log(`客户端会话目录同步失败：${err.message}`);
+      }
+
       // 身份或目录变了：后台服务任务要按新身份/新目录重建（旧身份要先停）
       restartServiceForSettings(prevMode).catch(() => {});
+      if (body.mode !== undefined && body.mode !== prevMode) {
+        chatBroker.restart().catch(() => {});
+      }
     }
     return sendJson(res, 200, { ok: true, ...next });
   }
 
   if (apiPath === '/api/upstream' && method === 'GET') {
-    try {
-      const info = await checkUpstream();
-      return sendJson(res, 200, { ok: true, latest: info.version });
-    } catch (err) {
-      return sendJson(res, 502, { ok: false, error: err.message });
-    }
+    const r = await runUpstreamCheck('手动');
+    if (!r.ok) return sendJson(res, 502, { ok: false, error: r.error });
+    const active = runtimeInfo().activeVersion;
+    return sendJson(res, 200, {
+      ok: true,
+      latest: r.info.version,
+      checkedAt: r.info.checkedAt,
+      activeVersion: active,
+      isNew: cmpVer(r.info.version, active) > 0,
+    });
   }
 
   if (apiPath === '/api/upgrade' && method === 'POST') {
     if (upgrading) return sendJson(res, 409, { ok: false, error: '升级正在进行中' });
     const info = runtimeInfo();
-    if (upstream.version && upstream.version === info.activeVersion) {
+    if (upstream.version && cmpVer(upstream.version, info.activeVersion) <= 0) {
       return sendJson(res, 200, { ok: false, error: '当前已是最新版本' });
     }
     // 后台执行，前端轮询 /api/status
@@ -1610,6 +2294,81 @@ async function handleApi(req, res, apiPath) {
     const applied = applyRules(body.rules);
     log(`规则已更新：${applied.written ? applied.file : '已清空并移除区块'}`);
     return sendJson(res, 200, { ok: true, ...rulesState() });
+  }
+
+  if (apiPath === '/api/chat/status' && method === 'GET') {
+    return sendJson(res, 200, { ok: true, chat: chatStatus() });
+  }
+
+  if (apiPath === '/api/chat/sessions' && method === 'GET') {
+    chatBroker.syncIdentity();
+    return sendJson(res, 200, {
+      ok: true,
+      activeId: chatBroker.store.activeId,
+      sessions: chatBroker.listSessions(),
+    });
+  }
+
+  if (apiPath === '/api/chat/sessions' && method === 'POST') {
+    chatBroker.syncIdentity();
+    const body = await readBody(req);
+    const s = chatBroker.createSession(body.title);
+    return sendJson(res, 200, { ok: true, session: chatBroker.publicSession(s, true) });
+  }
+
+  if (apiPath === '/api/chat/events' && method === 'GET') {
+    chatBroker.syncIdentity();
+    const url = new URL(req.url, 'http://localhost');
+    const queryAfter = parseInt(url.searchParams.get('after') || '0', 10) || 0;
+    const headerAfter = parseInt(req.headers['last-event-id'] || '0', 10) || 0;
+    return chatBroker.subscribe(req, res, Math.max(0, queryAfter, headerAfter));
+  }
+
+  const chatSessionMatch = apiPath.match(/^\/api\/chat\/sessions\/([a-zA-Z0-9_-]{1,128})$/);
+  if (chatSessionMatch) {
+    chatBroker.syncIdentity();
+    const id = chatSessionMatch[1];
+    if (method === 'GET') {
+      const s = chatBroker.getSession(id);
+      if (!s) return sendJson(res, 404, { ok: false, error: '会话不存在' });
+      return sendJson(res, 200, { ok: true, session: chatBroker.publicSession(s, true) });
+    }
+    if (method === 'DELETE') {
+      await chatBroker.removeSession(id);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (method === 'PATCH') {
+      const body = await readBody(req);
+      chatBroker.renameSession(id, body.title);
+      return sendJson(res, 200, { ok: true });
+    }
+  }
+
+  if (apiPath === '/api/chat/select' && method === 'POST') {
+    chatBroker.syncIdentity();
+    const body = await readBody(req);
+    const session = await chatBroker.selectSession(String(body.id || ''));
+    return sendJson(res, 200, { ok: true, session });
+  }
+
+  if (apiPath === '/api/chat/prompt' && method === 'POST') {
+    chatBroker.syncIdentity();
+    const body = await readBody(req, 512 * 1024);
+    await chatBroker.prompt(String(body.id || ''), body.text);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (apiPath === '/api/chat/cancel' && method === 'POST') {
+    chatBroker.syncIdentity();
+    const body = await readBody(req);
+    await chatBroker.cancel(String(body.id || ''));
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (apiPath === '/api/chat/restart' && method === 'POST') {
+    chatBroker.syncIdentity();
+    const st = await chatBroker.restart();
+    return sendJson(res, 200, { ok: true, chat: st });
   }
 
   if (apiPath === '/api/credit' && method === 'GET') {
@@ -1740,17 +2499,36 @@ server.on('upgrade', (req, socket, head) => {
   try {
     fs.mkdirSync(RUNTIME_ROOT, { recursive: true });
 
+    // 终端权限补丁：启动时幂等执行。问答补丁由 ChatBroker 在启动前单独校验，
+    // 这样旧版或结构变化不会阻止管理服务与终端启动。
+    try {
+      const patched = patchRuntime(activeRuntime(), { chat: false });
+      if (patched.changed.length) log(`运行时权限补丁已应用：${patched.changed.join(', ')}`);
+    } catch (err) {
+      log(`运行时权限补丁未应用：${err.message}`);
+    }
+
     // 首次安装时补默认值
     if (!fs.existsSync(path.join(APP_VAR, 'run-mode'))) writeSetting('run-mode', 'user');
     if (!fs.existsSync(path.join(APP_VAR, 'workdir'))) writeSetting('workdir', '/vol1');
     // 后台服务任务默认常驻
     if (!fs.existsSync(SERVICE_KEEPALIVE)) writeSetting('service-keepalive', '1');
 
+    // 客户端会话目录跟随面板工作目录：~/Doubao/chats -> <workdir>/Doubao/chats
+    syncClientWorkspace();
+
     // 启动时把已保存的规则重新落到工作目录，避免目录切换或重装后丢失
     try {
       applyRules(readRules());
     } catch (err) {
       log(`规则同步失败：${err.message}`);
+    }
+
+    // 启动时给成对的登录态拍一份快照，升级/重启出错时可以照着回滚（只拷贝，不动原文件）
+    try {
+      snapshotLoginState(serviceIdentity());
+    } catch (err) {
+      log(`登录态快照失败：${err.message}`);
     }
 
     fs.rmSync(SOCK_PATH, { force: true });
@@ -1777,9 +2555,20 @@ server.on('upgrade', (req, socket, head) => {
     serviceGuard().catch(() => {});
     const guardTimer = setInterval(() => {
       serviceGuard().catch(() => {});
+      chatBroker.guard().catch(() => {});
     }, 30000);
     guardTimer.unref();
     log('后台服务守护已就绪');
+
+    // 上游版本：先显示上次落盘的结果，再在启动 10 秒后与每天 05:00 各查一次
+    loadUpstreamCache();
+    scheduleUpstreamChecks();
+
+    // 精简包：后台下载官方运行时；已有 current 时终端和问答可先沿用旧版。
+    provisionRuntimeIfNeeded();
+
+    // 问答进程常驻；旧运行时会停在“需要升级”，不影响终端。
+    chatBroker.guard().catch(() => {});
   } catch (err) {
     log(`启动失败：${err.stack || err.message}`);
     process.exitCode = 1;
@@ -1788,6 +2577,7 @@ server.on('upgrade', (req, socket, head) => {
 
 function shutdown() {
   log('收到退出信号，正在关闭');
+  try { chatBroker.stop(); } catch (_) { /* ignore */ }
   stopTtyd().finally(() => {
     try {
       fs.rmSync(SOCK_PATH, { force: true });

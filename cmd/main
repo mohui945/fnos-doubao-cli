@@ -100,9 +100,47 @@ start_process() {
     ensure_cli_link
     rm -f "${SOCK_PATH}"
 
+    # 启动链路自检：CLI 会话不能跨进程复用，升级/重启后旧凭证只会得到
+    # auth_unavailable（连 doubao login 都会被挡住）。这里先判定，失效就作废旧凭证，
+    # 让面板与终端都回到 login_required 的「扫码即可」状态。
+    if [ -f "${TRIM_APPDEST}/bin/login-state.sh" ]; then
+        . "${TRIM_APPDEST}/bin/login-state.sh"
+        export DB_VAR="${TRIM_PKGVAR}"
+        # 先把曾被 v2.39.14/2.39.15 合并成 home/shared 的布局拆回去：
+        # 设备存储按 uid 加密，共用一份 HOME 会让另一个身份直接读不了（store_error=3）。
+        db_unsplit_home
+        # 先修正 HOME 归属：被 root 占住的目录会让普通用户读不到登录态，
+        # db_login_state 只会得到 auth_unavailable，连扫码入口都打不开。
+        boot_mode=$(head -n 1 "${TRIM_PKGVAR}/run-mode" 2>/dev/null | tr -d '[:space:]')
+        if [ "${boot_mode}" != "root" ]; then
+            boot_user=$(head -n 1 "${TRIM_PKGVAR}/run-user" 2>/dev/null | tr -d '[:space:]')
+            [ -n "${boot_user}" ] || boot_user=root
+            db_fix_home_owner "${boot_user}"
+        fi
+        state=$(db_login_state)
+        if [ "${state}" = "store_broken" ]; then
+            log_msg "启动自检：设备存储打不开（store_error），隔离旧存储并重建，需重新扫码"
+            db_recover_login "${state}"
+        elif [ "${state}" = "auth_unavailable" ]; then
+            log_msg "启动自检：登录态不可用（auth_unavailable），作废旧凭证并等待重新扫码"
+            db_recover_login "${state}"
+        elif [ "${state}" = "ok" ]; then
+            log_msg "启动自检：登录态正常"
+        else
+            log_msg "启动自检：登录态 ${state}"
+        fi
+    fi
+
     local workspace node_bin
     workspace=$(resolve_workspace)
     node_bin=$(find_node)
+
+    # 客户端（手机/桌面）新会话的目录由 CLI 硬编码在 $HOME/Doubao/chats 下，设备侧没有参数
+    # 能覆盖（--service-start 与 -C 互斥）。启动前把它接到面板工作目录，客户端会话才落在这里。
+    if [ -x "${TRIM_APPDEST}/bin/sync-client-workspace.sh" ]; then
+        TRIM_PKGVAR="${TRIM_PKGVAR}" TRIM_APPDEST="${TRIM_APPDEST}" \
+            "${TRIM_APPDEST}/bin/sync-client-workspace.sh" || true
+    fi
 
     if [ -n "${node_bin}" ] && [ -f "${SERVER_JS}" ]; then
         log_msg "启动管理服务：node=${node_bin} socket=${SOCK_PATH} prefix=${PREFIX} workspace=${workspace}"
@@ -169,15 +207,21 @@ stop_service_task() {
     if [ "${mode}" != "root" ]; then
         user=$(head -n 1 "${TRIM_PKGVAR}/run-user" 2>/dev/null | tr -d '[:space:]')
         if [ -n "${user}" ] && [ "${user}" != "root" ] && command -v runuser >/dev/null 2>&1; then
-            home=$(getent passwd "${user}" | cut -d: -f6)
-            runuser -u "${user}" -- env HOME="${home}" USER="${user}" LOGNAME="${user}" \
+            # 登录态、设备注册都在 ${TRIM_PKGVAR}/home/<user>/.local/share/doubao_cli，
+            # 停服务时必须带上同一个 HOME，走优雅退出；否则退出不干净，下次启动就报
+            # auth_unavailable / 设备注册失败，表现为“升级后登录态丢失”。
+            home="${TRIM_PKGVAR}/home/${user}"
+            runuser -u "${user}" -- env HOME="${home}" DOUBAO_CLI_HOME="${home}" USER="${user}" LOGNAME="${user}" \
                 "${bin}" --service-stop >/dev/null 2>&1
             log_msg "已停止后台服务任务（${user}）"
             return 0
         fi
     fi
-    "${bin}" --service-stop >/dev/null 2>&1
-    log_msg "已停止后台服务任务"
+    # root 身份同理：面板环境里往往没有 HOME，必须显式给，才能读到同一份登录态并干净退出
+    home="${TRIM_PKGVAR}/home/root"
+    env HOME="${home}" DOUBAO_CLI_HOME="${home}" USER=root LOGNAME=root \
+        "${bin}" --service-stop >/dev/null 2>&1
+    log_msg "已停止后台服务任务（root）"
 }
 
 stop_process() {
@@ -198,6 +242,18 @@ stop_process() {
         fi
         rm -f "${PID_FILE}"
     fi
+
+    # 问答 ACP 进程：优先按 PID 文件停止，避免主服务异常退出后残留
+    for pidfile in "${TRIM_PKGVAR}"/chat-*.pid; do
+        [ -f "${pidfile}" ] || continue
+        chat_pid=$(head -n 1 "${pidfile}" 2>/dev/null | tr -d '[:space:]')
+        if [ -n "${chat_pid}" ] && kill -0 "${chat_pid}" 2>/dev/null; then
+            kill -TERM "${chat_pid}" 2>/dev/null
+            sleep 1
+            kill -KILL "${chat_pid}" 2>/dev/null
+        fi
+        rm -f "${pidfile}" 2>/dev/null
+    done
 
     # 兜底：服务异常退出时 ttyd 可能残留
     pkill -f "${TRIM_PKGVAR}/ttyd.sock" 2>/dev/null

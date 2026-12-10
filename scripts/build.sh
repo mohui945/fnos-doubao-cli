@@ -15,9 +15,16 @@ if [ ! -x app/server/ttyd ]; then
 fi
 
 chmod 755 cmd/* app/bin/* app/server/ttyd app/runtime/doubao
-chmod 644 app/ui/index.html app/ui/config app/server/server.js app/ui/images/*.png ICON.PNG ICON_256.PNG
+chmod 644 app/ui/index.html app/ui/config app/server/server.js app/server/chat-broker.js app/server/runtime-patch.js app/ui/images/*.png ICON.PNG ICON_256.PNG
 
-fnpack build
+# 开发者证书可选：没有证书时用 --nosign 出调试包（fnOS 手动安装可接受），
+# 有证书时正常签名，避免在没配证书的环境上直接失败。
+if fnpack cert status 2>/dev/null | grep -qi 'not configured'; then
+    echo "[build] 未配置开发者证书，使用 --nosign 打调试包" >&2
+    fnpack build --nosign
+else
+    fnpack build
+fi
 
 ls -lh doubao.fpk
 echo "[build] 完成：$(pwd)/doubao.fpk"

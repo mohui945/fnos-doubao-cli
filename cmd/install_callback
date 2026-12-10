@@ -10,12 +10,16 @@ log_msg() {
 
 log_msg "开始安装后处理：${TRIM_APPDEST}"
 
-if [ ! -x "${TRIM_APPDEST}/runtime/doubao" ]; then
-    echo "豆包 CLI 运行时缺失：${TRIM_APPDEST}/runtime/doubao" > "${TRIM_TEMP_LOGFILE}"
-    exit 1
+RUNTIME_BIN="${TRIM_APPDEST}/runtime/doubao"
+[ -x "${RUNTIME_BIN}" ] || RUNTIME_BIN="${TRIM_PKGVAR}/runtime/current/doubao"
+if [ ! -x "${RUNTIME_BIN}" ]; then
+    # 首次安装且没有预置运行时：允许完成安装，由主服务后台下载。
+    log_msg "内置运行时不存在，将在首次启动后从官方 CDN 下载"
+    RUNTIME_BIN=""
 fi
 
 chmod 755 "${TRIM_APPDEST}/runtime/doubao" 2>/dev/null
+chmod 755 "${TRIM_APPDEST}/bin/provision-runtime.sh" 2>/dev/null
 chmod 755 "${TRIM_APPDEST}/server/ttyd" 2>/dev/null
 chmod 755 "${TRIM_APPDEST}"/bin/* 2>/dev/null
 chmod 644 "${TRIM_APPDEST}/server/server.js" "${TRIM_APPDEST}/ui/index.html" 2>/dev/null
@@ -43,8 +47,12 @@ if cp -f "${TRIM_APPDEST}/bin/doubao-login" /usr/local/bin/doubao-login 2>/dev/n
     log_msg "已安装登录入口 /usr/local/bin/doubao-login"
 fi
 
-version=$("${TRIM_APPDEST}/runtime/doubao" --version 2>&1 | head -n 1)
-log_msg "运行时版本：${version}"
+if [ -n "${RUNTIME_BIN}" ]; then
+    version=$("${RUNTIME_BIN}" --version 2>&1 | head -n 1)
+    log_msg "运行时版本：${version}"
+else
+    log_msg "运行时版本：待首次启动下载"
+fi
 
 # 记录终端运行用户：TRIM_USERNAME 可能是应用服务账号（nologin），需要校验后回退
 . "${TRIM_APPDEST}/bin/resolve-user.sh"
@@ -80,6 +88,31 @@ fi
 mkdir -p "${TRIM_PKGVAR}/home/root" 2>/dev/null
 chmod 700 "${TRIM_PKGVAR}/home/root" 2>/dev/null
 [ -n "${TRIM_USERNAME:-}" ] && mkdir -p "${TRIM_PKGVAR}/home/${TRIM_USERNAME}" 2>/dev/null
+
+# 升级（以及重装）默认重新扫码：CLI 的设备会话密钥不能跨进程复用，装完继续读旧凭证
+# 只会得到 auth_unavailable 这个死状态，连 doubao login 都会被挡住。这里在安装收尾时
+# 就把旧凭证备份并作废，让 CLI 直接回到 login_required，用户打开终端扫码即可。
+if [ -f "${TRIM_APPDEST}/bin/login-state.sh" ]; then
+    . "${TRIM_APPDEST}/bin/login-state.sh"
+    export DB_VAR="${TRIM_PKGVAR}"
+    # 把旧版本留下的「共用 HOME」布局拆回一身份一份（详见 login-state.sh 的 db_unsplit_home）
+    db_unsplit_home
+    # 安装脚本以 root 运行，可能留下 root 属主的 HOME 子目录；先交还运行用户，
+    # 否则普通用户登录时会报 auth_unavailable（无法访问用于保存设备身份的安全存储）。
+    inst_mode=$(head -n 1 "${TRIM_PKGVAR}/run-mode" 2>/dev/null | tr -d '[:space:]')
+    if [ "${inst_mode}" != "root" ]; then
+        inst_user=$(head -n 1 "${TRIM_PKGVAR}/run-user" 2>/dev/null | tr -d '[:space:]')
+        if [ -n "${inst_user}" ] && [ "${inst_user}" != "root" ]; then
+            db_fix_home_owner "${inst_user}"
+        fi
+    fi
+    # 先按登录态决定收尾动作：
+    #   store_broken      → 设备存储本身打不开，隔离重建（会重新生成 device_id）
+    #   auth_unavailable  → 只作废凭证，保留 keys/device，device_id 不变
+    reg_state=$(db_login_state)
+    db_recover_login "${reg_state}"
+    log_msg "安装/升级收尾：登录态 ${reg_state}，已按需作废旧凭据（备份在 ${TRIM_PKGVAR}/login-backup），默认重新扫码"
+fi
 
 # 清理升级残留：pid 对应进程已不在时，删掉 pid 与 socket，避免「已在运行」假阳性挡住启动
 PID_FILE="${TRIM_PKGVAR}/doubao.pid"

@@ -221,6 +221,9 @@
   .ver-row .v { padding: 3px 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line); }
   .ver-row .v.new { border-color: #3f5b96; color: #cfdcff; }
   .ver-row .arrow { color: var(--sub); }
+  .ver-note { margin-top: 9px; font-size: 11.5px; line-height: 1.6; color: var(--sub); word-break: break-all; }
+  .ver-note.good { color: #7ee3a5; }
+  .ver-note.bad { color: #ff9b9b; }
   .progress { height: 5px; border-radius: 99px; background: #10131a; overflow: hidden; margin-top: 14px; display: none; }
   .progress.on { display: block; }
   .progress .bar { height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, #4a7bf0, #7ba4ff); transition: width .35s ease; }
@@ -271,6 +274,96 @@
   .toast.on { opacity: 1; transform: translate(-50%, 0); }
   .toast.err { border-color: #59333a; color: #ffbcbc; }
   .toast.ok { border-color: #2c4a38; color: #b6f0cd; }
+
+  /* ---------- 问答 ---------- */
+  #pane-chat { background: var(--bg); }
+  .chat-layout { display: flex; flex: 1; min-width: 0; min-height: 0; }
+  .chat-side {
+    width: 248px; flex: none; display: flex; flex-direction: column; min-height: 0;
+    background: #11141a; border-right: 1px solid var(--line); padding: 12px 10px;
+  }
+  .chat-new { width: 100%; justify-content: center; margin-bottom: 10px; }
+  .chat-sessions { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+  .chat-session {
+    display: flex; align-items: center; gap: 7px; border: 1px solid transparent;
+    background: transparent; color: var(--sub); border-radius: 8px; padding: 8px 9px;
+    text-align: left; width: 100%; min-width: 0;
+  }
+  .chat-session:hover { background: var(--panel-2); color: var(--text); }
+  .chat-session.on { background: var(--accent-dim); color: #d8e3ff; border-color: #35476e; }
+  .chat-session .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+  .chat-session .del { opacity: 0; border: 0; background: transparent; color: var(--sub); padding: 0 3px; font-size: 14px; }
+  .chat-session:hover .del, .chat-session.on .del { opacity: .8; }
+  .chat-session .del:hover { color: var(--err); }
+  .chat-scope { padding: 10px 8px 2px; color: #687083; font-size: 11px; line-height: 1.6; }
+  .chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+  .chat-head {
+    flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 20px;
+    border-bottom: 1px solid var(--line); background: rgba(13,15,20,.92);
+  }
+  .chat-head h2 { margin: 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-head .spacer { flex: 1; }
+  .chat-menu { display: none; }
+  .chat-messages { flex: 1; overflow-y: auto; padding: 24px 20px 12px; scroll-behavior: smooth; }
+  .chat-thread { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+  .chat-welcome { margin: auto; text-align: center; color: var(--sub); padding: 48px 16px; }
+  .chat-welcome .mark { width: 48px; height: 48px; border-radius: 15px; margin: 0 auto 16px; display: grid; place-items: center; background: var(--accent-dim); color: #bcd0ff; font-size: 23px; }
+  .chat-welcome h3 { color: var(--text); font-size: 18px; margin: 0 0 8px; font-weight: 600; }
+  .chat-welcome p { margin: 4px 0; font-size: 12.5px; }
+  .chat-suggestions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 20px; }
+  .chat-suggestions button { border: 1px solid var(--line); background: var(--panel); color: var(--sub); border-radius: 999px; padding: 6px 12px; font-size: 12px; }
+  .chat-suggestions button:hover { color: var(--text); border-color: #3f5b96; }
+  .msg { display: flex; flex-direction: column; max-width: 88%; min-width: 0; }
+  .msg.user { align-self: flex-end; align-items: flex-end; }
+  .msg.assistant, .msg.notice, .msg.error { align-self: flex-start; width: 100%; max-width: 100%; }
+  .msg .bubble {
+    padding: 10px 14px; border-radius: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
+    line-height: 1.75; font-size: 13.5px; user-select: text;
+  }
+  .msg.user .bubble { background: #283b67; color: #eef3ff; border-bottom-right-radius: 4px; max-width: 100%; }
+  .msg.assistant .bubble { background: var(--panel); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .msg.error .bubble, .msg.notice .bubble { background: rgba(255,107,107,.06); border: 1px solid #472b31; color: #ffb8b8; font-size: 12px; border-radius: 8px; padding: 7px 11px; }
+  .msg.notice .bubble { background: #141820; border-color: var(--line); color: var(--sub); }
+  .msg .time { color: #5f6677; font-size: 10.5px; margin-top: 4px; }
+  .cursor::after { content: '▍'; color: #8fb4ff; animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: .2; } }
+  .chat-tools { max-width: 820px; width: 100%; margin: 0 auto 6px; display: flex; flex-wrap: wrap; gap: 5px; }
+  .chat-tool { font-size: 11px; color: var(--sub); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; background: var(--panel); }
+  .chat-tool.blocked { color: #ffaaaa; border-color: #4a2a2f; }
+  .chat-composer { flex: none; padding: 10px 20px 16px; background: linear-gradient(transparent, var(--bg) 18%); }
+  .chat-compose-box {
+    max-width: 820px; margin: 0 auto; border: 1px solid #303746; border-radius: 14px;
+    background: var(--panel); padding: 9px 10px 8px; focus-within: border-color: #3f5b96;
+  }
+  .chat-compose-box textarea {
+    min-height: 44px; max-height: 180px; resize: none; border: 0; background: transparent;
+    padding: 5px 6px 8px; font-size: 13.5px;
+  }
+  .chat-compose-box textarea:focus { box-shadow: none; }
+  .chat-compose-foot { display: flex; align-items: center; gap: 8px; padding-left: 5px; }
+  .chat-compose-foot .hint { margin: 0; font-size: 11px; flex: 1; }
+  .chat-send { min-width: 76px; }
+  .chat-login-mask {
+    max-width: 620px; margin: 40px auto; padding: 18px; border: 1px solid #4a3b25;
+    background: rgba(242,201,76,.05); border-radius: 12px; color: #ead7a0; font-size: 12.5px;
+  }
+  .chat-login-mask .btn { margin-top: 10px; }
+  .chat-backdrop { display: none; }
+  @media (max-width: 720px) {
+    .chat-side { position: absolute; z-index: 20; top: 52px; bottom: 0; left: 0; transform: translateX(-105%); transition: transform .18s; box-shadow: 12px 0 32px rgba(0,0,0,.45); }
+    .chat-side.open { transform: translateX(0); }
+    .chat-menu { display: inline-flex; }
+    .chat-head, .chat-composer { padding-left: 12px; padding-right: 12px; }
+    .chat-messages { padding: 16px 12px 8px; }
+    .chat-backdrop.on { display: block; position: absolute; inset: 52px 0 0; background: rgba(0,0,0,.45); z-index: 15; }
+    .msg { max-width: 96%; }
+    .chat-compose-foot .hint { display: none; }
+    .chat-compose-foot { justify-content: flex-end; }
+    .topbar { gap: 8px; padding: 0 10px; }
+    .brand span { display: none; }
+    .tab { padding: 5px 10px; }
+    .state #stateText { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -278,14 +371,49 @@
 <header class="topbar">
   <div class="brand"><img src="__BASE__/icon-256.png" alt="豆包"><span>逗包 CLI</span></div>
   <nav class="tabs">
-    <button class="tab active" data-tab="term">终端</button>
+    <button class="tab active" data-tab="chat">问答</button>
+    <button class="tab" data-tab="term">终端</button>
     <button class="tab" data-tab="manage">管理</button>
   </nav>
   <div class="state"><i class="dot" id="dot"></i><span id="stateText">连接中…</span></div>
 </header>
 
 <main>
-  <section class="pane active" id="pane-term">
+  <section class="pane active" id="pane-chat">
+    <div class="chat-layout">
+      <aside class="chat-side" id="chatSide">
+        <button class="btn primary chat-new" id="btnChatNew">＋ 新建对话</button>
+        <div class="chat-sessions" id="chatSessions"></div>
+        <div class="chat-scope" id="chatScope">仅联网搜索与读取网页<br>文件、命令、NAS 技能均不可用</div>
+      </aside>
+      <div class="chat-main">
+        <div class="chat-head">
+          <button class="btn tiny chat-menu" id="btnChatMenu">历史</button>
+          <h2 id="chatTitle">新对话</h2>
+          <div class="spacer"></div>
+          <span class="tag" id="chatStatusTag">连接中</span>
+          <button class="btn tiny" id="btnChatReconnect" title="重新连接问答进程">重连</button>
+        </div>
+        <div class="chat-messages" id="chatMessages">
+          <div class="chat-thread" id="chatThread"></div>
+        </div>
+        <div class="chat-tools" id="chatTools" style="display:none"></div>
+        <div class="chat-composer">
+          <div class="chat-compose-box">
+            <textarea id="chatInput" rows="1" maxlength="200000" placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
+            <div class="chat-compose-foot">
+              <span class="hint">问答模式不会读取或修改 NAS 文件；搜索结果由豆包提供。</span>
+              <button class="btn" id="btnChatStop" style="display:none">停止</button>
+              <button class="btn primary chat-send" id="btnChatSend">发送</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="chat-backdrop" id="chatBackdrop"></div>
+  </section>
+
+  <section class="pane" id="pane-term">
     <iframe id="termFrame" title="豆包终端" allow="clipboard-read; clipboard-write"></iframe>
   </section>
 
@@ -348,7 +476,7 @@
           <div class="card-head"><h3>工作目录</h3></div>
           <p class="hint">豆包默认在此目录读写文件，终端打开时的当前目录也是它。</p>
           <div class="path-row">
-            <input type="text" id="wdInput" placeholder="/vol1" spellcheck="false">
+            <input type="text" id="wdInput" placeholder="/vol1" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off">
             <button class="btn" id="btnBrowse">浏览…</button>
           </div>
           <div class="chips" id="wdChips"></div>
@@ -439,6 +567,7 @@
             <span class="arrow">→</span>
             <span class="v new" id="vNew">待检查</span>
           </div>
+          <div class="ver-note" id="vNewNote"></div>
           <div class="progress" id="progWrap"><div class="bar" id="progBar"></div></div>
           <div class="progress-text" id="progText"></div>
           <div class="btn-row">
@@ -495,6 +624,18 @@
     toastTimer: 0
   };
 
+  var chat = {
+    sessions: [],
+    active: null,
+    status: null,
+    streaming: false,
+    assistantId: '',
+    eventSource: null,
+    lastSeq: 0,
+    starting: false,
+    tools: []
+  };
+
   /* ---------------- 基础请求 ---------------- */
   function api(path, options) {
     var opts = options || {};
@@ -529,9 +670,14 @@
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
       b.classList.toggle('active', b.dataset.tab === name);
     });
+    $('pane-chat').classList.toggle('active', name === 'chat');
     $('pane-term').classList.toggle('active', name === 'term');
     $('pane-manage').classList.toggle('active', name === 'manage');
     if (name === 'term' && !state.iframeLoaded) loadTerminal();
+    if (name === 'chat') {
+      initChat().catch(function (err) { toast('问答加载失败：' + err.message, 'err'); });
+      scrollChat(true);
+    }
   }
 
   function loadTerminal() {
@@ -580,14 +726,50 @@
     if (document.activeElement !== $('wdInput')) $('wdInput').value = s.workdir || '';
 
     $('vCur').textContent = s.activeVersion || '未知';
-    if (s.latest) {
-      $('vNew').textContent = s.latest;
-      $('vNew').classList.toggle('new', s.latest !== s.activeVersion);
-      $('btnUpgrade').disabled = (s.latest === s.activeVersion) || upgradingRunning(s);
-      $('btnUpgrade').textContent = s.latest === s.activeVersion ? '已是最新' : '一键升级';
-    }
+    renderUpstream(s);
     renderProgress(s.upgrade);
     renderService(s.service);
+  }
+
+  /* 上游版本展示：启动后与每天 05:00 由服务端自动检查，结果落盘后再回显到这里。
+     只有「升级」需要用户点，检查本身不打扰。 */
+  function renderUpstream(s) {
+    var vNew = $('vNew');
+    var note = $('vNewNote');
+    s = s || {};
+
+    if (s.latestChecking && !s.latest) {
+      vNew.textContent = '检查中…';
+      vNew.className = 'ver';
+    } else if (s.latest) {
+      vNew.textContent = s.latest;
+      vNew.className = 'ver' + (s.latestIsNew ? ' new' : '');
+      $('btnUpgrade').disabled = !s.latestIsNew || upgradingRunning(s);
+      $('btnUpgrade').textContent = s.latestIsNew ? '一键升级' : '已是最新';
+    } else {
+      vNew.textContent = s.latestError ? '检查失败' : '未检查';
+      vNew.className = 'ver';
+      $('btnUpgrade').disabled = true;
+      $('btnUpgrade').textContent = '一键升级';
+    }
+
+    if (note) {
+      var parts = [];
+      if (s.latestCheckedAt) parts.push('上次检查 ' + fmtTime(s.latestCheckedAt));
+      if (s.latestError) parts.push('原因：' + s.latestError);
+      else if (s.latest && !s.latestIsNew) parts.push('已是最新版本');
+      else if (s.latestIsNew) parts.push('发现新版本，点「一键升级」更新');
+      else parts.push('启动时与每天 05:00 自动检查');
+      note.textContent = parts.join(' · ');
+      note.className = 'ver-note' + (s.latestError ? ' bad' : (s.latestIsNew ? ' good' : ''));
+      note.title = s.latestError || '';
+    }
+  }
+
+  function fmtTime(ms) {
+    var d = new Date(ms);
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
 
   function renderService(svc) {
@@ -608,11 +790,17 @@
     $('svcTag').title = svc.error || '';
 
     var errBox = $('svcError');
-    if (!svc.running && svc.error) {
+    var errText = svc.error || '';
+    if (!svc.running && errText) {
       errBox.style.display = 'block';
-      errBox.textContent = /login_required|未登录/.test(svc.error)
-        ? '需要先登录：请在「终端」里扫码登录，登录后服务任务会自动启动。'
-        : svc.error;
+      if (/还没登录豆包/.test(errText)) {
+        // 后端已按当前运行身份给出准确原因与处置建议，原样展示
+        errBox.textContent = errText;
+      } else if (/login_required|未登录/.test(errText)) {
+        errBox.textContent = '需要先登录：请在「终端」里扫码登录，登录后服务任务会自动启动。';
+      } else {
+        errBox.textContent = errText;
+      }
     } else {
       errBox.style.display = 'none';
       errBox.textContent = '';
@@ -740,6 +928,9 @@
 
   /* ---------------- 工作目录 ---------------- */
   function applyWorkdir(path) {
+    // 统一规范化，避免输入框被输入法/自动补全塞进异常字符（如 /vol13 这类不存在的卷）
+    path = String(path || '').trim().replace(/\/{2,}/g, '/');
+    if (path.length > 1) path = path.replace(/\/$/, '');
     if (!path) { toast('请填写工作目录', 'err'); return; }
     if (path.charAt(0) !== '/') { toast('工作目录必须是绝对路径', 'err'); return; }
     api('/api/settings', { method: 'POST', body: JSON.stringify({ workdir: path }) })
@@ -858,14 +1049,13 @@
     self.disabled = true;
     self.textContent = '检查中…';
     api('/api/upstream').then(function (r) {
-      $('vNew').textContent = r.latest;
-      $('vNew').classList.toggle('new', r.latest !== (state.status && state.status.activeVersion));
-      if (state.status && r.latest === state.status.activeVersion) toast('当前已是最新版本 ' + r.latest, 'ok');
-      else toast('发现新版本 ' + r.latest, 'ok');
+      if (r.isNew) toast('发现新版本 ' + r.latest, 'ok');
+      else toast('当前已是最新版本 ' + r.latest, 'ok');
       return refresh(true);
     }).catch(function (err) {
-      $('vNew').textContent = '检查失败';
       toast('检查更新失败：' + err.message, 'err');
+      // 失败原因由服务端记在 latestError 里，刷新一次把它显示到版本行下方
+      return refresh(true);
     }).then(function () {
       self.disabled = false;
       self.textContent = '检查更新';
@@ -874,7 +1064,7 @@
 
   $('btnUpgrade').addEventListener('click', function () {
     var self = this;
-    var target = $('vNew').textContent;
+    var target = (state.status && state.status.latest) || $('vNew').textContent;
     if (!confirm('确认升级到 ' + target + '？升级期间终端会短暂断开，下载约 240 MB。')) return;
     self.disabled = true;
     api('/api/upgrade', { method: 'POST' }).then(function () {
@@ -1140,6 +1330,401 @@
       .catch(function (err) { toast('清除失败：' + err.message, 'err'); });
   });
 
+  /* ---------------- 独立问答 ---------------- */
+  function escapeHtml(text) {
+    return String(text == null ? '' : text)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function fmtTime(value) {
+    try {
+      var d = new Date(value);
+      if (isNaN(d.getTime())) return '';
+      var p = function (n) { return String(n).padStart(2, '0'); };
+      return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    } catch (_) { return ''; }
+  }
+
+  function chatActiveId() { return chat.active && chat.active.id; }
+
+  function scrollChat(force) {
+    var box = $('chatMessages');
+    if (!box) return;
+    var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 180;
+    if (force || nearBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  function renderChatSessions() {
+    var box = $('chatSessions');
+    if (!chat.sessions.length) {
+      box.innerHTML = '<div class="empty">还没有对话</div>';
+      return;
+    }
+    box.innerHTML = chat.sessions.map(function (s) {
+      var on = chatActiveId() === s.id;
+      return '<div class="chat-session' + (on ? ' on' : '') + '" data-id="' + escapeHtml(s.id) + '">' +
+        '<span class="title" title="' + escapeHtml(s.title) + '">' + escapeHtml(s.title || '新对话') + '</span>' +
+        '<button class="del" data-del="' + escapeHtml(s.id) + '" title="删除对话">×</button></div>';
+    }).join('');
+    Array.prototype.forEach.call(box.querySelectorAll('.chat-session'), function (row) {
+      row.addEventListener('click', function (ev) {
+        var del = ev.target.closest('[data-del]');
+        if (del) return;
+        selectChatSession(row.dataset.id);
+      });
+    });
+    Array.prototype.forEach.call(box.querySelectorAll('[data-del]'), function (btn) {
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        deleteChatSession(btn.dataset.del);
+      });
+    });
+  }
+
+  function messageHtml(m) {
+    var role = ['user', 'assistant', 'notice', 'error'].indexOf(m.role) >= 0 ? m.role : 'notice';
+    var text = m.text || (role === 'assistant' && m.streaming ? '' : '（空消息）');
+    var cursor = m.streaming && m.id === chat.assistantId ? ' cursor' : '';
+    return '<div class="msg ' + role + '" data-mid="' + escapeHtml(m.id || '') + '">' +
+      '<div class="bubble' + cursor + '">' + escapeHtml(text) + '</div>' +
+      '<div class="time">' + escapeHtml(fmtTime(m.at)) + '</div></div>';
+  }
+
+  function renderChatMessages() {
+    var s = chat.active;
+    var thread = $('chatThread');
+    if (!s) {
+      thread.innerHTML = '<div class="chat-welcome"><div class="mark">◎</div><h3>有什么想查的？</h3>' +
+        '<p>只保留联网搜索与网页阅读，不碰文件、命令和 NAS 技能。</p>' +
+        '<div class="chat-suggestions"><button data-q="查一下今天的科技新闻，并注明来源">今天的科技新闻</button>' +
+        '<button data-q="搜索并对比一下主流 NAS 备份方案">NAS 备份方案对比</button></div></div>';
+      Array.prototype.forEach.call(thread.querySelectorAll('[data-q]'), function (b) {
+        b.addEventListener('click', function () { $('chatInput').value = b.dataset.q; sendChat(); });
+      });
+      $('chatTitle').textContent = '新对话';
+    } else {
+      var msgs = s.messages || [];
+      thread.innerHTML = msgs.length ? msgs.map(messageHtml).join('') :
+        '<div class="chat-welcome"><div class="mark">◎</div><h3>' + escapeHtml(s.title || '新对话') + '</h3>' +
+        '<p>可以让我联网查资料、阅读搜索结果中的网页。</p></div>';
+      $('chatTitle').textContent = s.title || '新对话';
+    }
+    renderChatTools();
+    updateChatComposer();
+    scrollChat(true);
+  }
+
+  function renderChatTools() {
+    var box = $('chatTools');
+    if (!chat.tools.length) {
+      box.style.display = 'none';
+      box.innerHTML = '';
+      return;
+    }
+    box.style.display = 'flex';
+    box.innerHTML = chat.tools.slice(-6).map(function (t) {
+      return '<span class="chat-tool' + (t.allowed === false || /block|reject|deny/i.test(t.status) ? ' blocked' : '') + '">' +
+        escapeHtml(t.title) + (t.allowed === false ? ' · 已阻止' : '') + '</span>';
+    }).join('');
+  }
+
+  function updateChatComposer() {
+    var busy = chat.streaming;
+    var supported = !chat.status || chat.status.supported !== false || !!chat.status.preparing;
+    var preparing = !!chat.status && !!chat.status.preparing && !chat.status.running;
+    var starting = !!chat.status && (chat.status.starting || chat.status.state === '待启动');
+    $('btnChatSend').disabled = busy || !supported || starting;
+    $('chatInput').disabled = busy || !supported || starting;
+    $('btnChatStop').style.display = busy ? '' : 'none';
+    $('btnChatSend').style.display = busy ? 'none' : '';
+    $('btnChatReconnect').disabled = chat.status && chat.status.starting;
+    var tag = $('chatStatusTag');
+    var st = chat.status || {};
+    if (!supported) {
+      tag.textContent = '需要升级';
+      tag.className = 'tag bad';
+    } else if (st.running) {
+      tag.textContent = busy ? '回答中' : '常驻已连接';
+      tag.className = 'tag ok';
+    } else if (st.starting || preparing) {
+      tag.textContent = preparing ? '准备安全策略' : '连接中';
+      tag.className = 'tag';
+    } else {
+      tag.textContent = st.state || '未连接';
+      tag.className = 'tag bad';
+    }
+    var scope = $('chatScope');
+    scope.innerHTML = '仅联网搜索与读取网页<br>文件、命令、NAS 技能均不可用';
+    var old = $('chatUpgradeHint');
+    if (old) old.remove();
+    if (st.reason && st.supported === false && !st.preparing) {
+      var hint = document.createElement('div');
+      hint.id = 'chatUpgradeHint';
+      hint.className = 'chat-login-mask';
+      hint.textContent = st.reason;
+      if (/升级/.test(st.reason)) {
+        var btn = document.createElement('button');
+        btn.className = 'btn primary';
+        btn.textContent = '前往管理页升级';
+        btn.addEventListener('click', function () { switchTab('manage'); });
+        hint.appendChild(document.createElement('br'));
+        hint.appendChild(btn);
+      }
+      $('chatThread').prepend(hint);
+    } else if (st.error && !st.running && st.state !== '等待重连') {
+      var err = document.createElement('div');
+      err.id = 'chatUpgradeHint';
+      err.className = 'chat-login-mask';
+      err.textContent = st.error;
+      var reconnect = document.createElement('button');
+      reconnect.className = 'btn';
+      reconnect.textContent = '重新连接';
+      reconnect.addEventListener('click', restartChat);
+      err.appendChild(document.createElement('br'));
+      err.appendChild(reconnect);
+      $('chatThread').prepend(err);
+    }
+    setOnline(true, st.running ? '问答已连接' : '问答等待连接');
+  }
+
+  function loadChatSession(id, silent) {
+    if (!id) {
+      chat.active = null;
+      renderChatMessages();
+      return Promise.resolve();
+    }
+    if (id === chatActiveId() && chat.streaming) return Promise.resolve();
+    return api('/api/chat/sessions/' + encodeURIComponent(id)).then(function (r) {
+      chat.active = r.session;
+      chat.streaming = !!(chat.status && chat.status.activeTurn && chat.status.activeTurn.sessionId === id);
+      if (chat.streaming && !chat.assistantId) {
+        chat.assistantId = 'streaming-' + Date.now();
+        chat.active.messages = chat.active.messages || [];
+        chat.active.messages.push({ id: chat.assistantId, role: 'assistant', text: '', streaming: true, at: new Date().toISOString() });
+      }
+      renderChatMessages();
+    }).catch(function (err) {
+      if (!silent) toast('读取对话失败：' + err.message, 'err');
+    });
+  }
+
+  function loadChatSessions(preferredId) {
+    return api('/api/chat/sessions').then(function (r) {
+      chat.sessions = r.sessions || [];
+      var id = preferredId || chatActiveId() || r.activeId;
+      if (!id || !chat.sessions.some(function (s) { return s.id === id; })) id = r.activeId || (chat.sessions[0] && chat.sessions[0].id) || '';
+      renderChatSessions();
+      if (id !== chatActiveId() || (!chat.active && id)) return loadChatSession(id, true);
+      if (!id) { chat.active = null; renderChatMessages(); }
+    });
+  }
+
+  function refreshChatStatus() {
+    return api('/api/chat/status').then(function (r) {
+      var previous = chat.status || {};
+      chat.status = r.chat;
+      if (!chat.lastSeq && r.chat.eventSeq) chat.lastSeq = r.chat.eventSeq;
+      if (previous.activeTurn && !r.chat.activeTurn && chat.streaming) {
+        chat.streaming = false;
+        chat.assistantId = '';
+        loadChatSession(chatActiveId(), true);
+      }
+      updateChatComposer();
+    }).catch(function () { /* 管理服务轮询会提示 */ });
+  }
+
+  function initChat() {
+    if (chat.starting) return chat.starting;
+    chat.starting = Promise.all([refreshChatStatus(), loadChatSessions()])
+      .then(function () { connectChatEvents(); })
+      .finally(function () { chat.starting = null; });
+    return chat.starting;
+  }
+
+  function connectChatEvents() {
+    if (chat.eventSource) return;
+    // 首次连接已经通过 REST 拿到完整记录；lastSeq 来自 /api/chat/status。
+    var url = BASE + '/api/chat/events?after=' + chat.lastSeq;
+    var es = new EventSource(url);
+    chat.eventSource = es;
+    ['sessions', 'message', 'delta', 'turn_start', 'turn_end', 'tool', 'status', 'thought'].forEach(function (type) {
+      es.addEventListener(type, function (ev) {
+        var data;
+        try { data = JSON.parse(ev.data); } catch (_) { return; }
+        if (data.seq && data.seq <= chat.lastSeq) return;
+        handleChatEvent(type, data);
+        if (data.seq) chat.lastSeq = data.seq;
+      });
+    });
+    es.onerror = function () {
+      // EventSource 会自动重连；状态轮询同时兜底，不弹错误打扰。
+      if (es.readyState === EventSource.CLOSED) chat.eventSource = null;
+    };
+  }
+
+  function handleChatEvent(type, d) {
+    if (type === 'status') {
+      chat.status = d.status;
+      updateChatComposer();
+      return;
+    }
+    if (type === 'sessions') {
+      loadChatSessions(d.activeId).catch(function () {});
+      return;
+    }
+    var id = d.sessionId;
+    if (type === 'turn_start' && id === chatActiveId()) {
+      chat.streaming = true;
+      chat.assistantId = d.assistantId;
+      chat.tools = [];
+      if (chat.active) {
+        chat.active.messages = chat.active.messages || [];
+        if (!chat.active.messages.some(function (m) { return m.id === d.assistantId; })) {
+          chat.active.messages.push({ id: d.assistantId, role: 'assistant', text: '', streaming: true, at: d.startedAt });
+        }
+      }
+      renderChatMessages();
+      return;
+    }
+    if (type === 'delta' && id === chatActiveId() && chat.active) {
+      var m = chat.active.messages.find(function (x) { return x.id === d.messageId; });
+      if (!m) {
+        m = { id: d.messageId, role: 'assistant', text: '', at: new Date().toISOString(), streaming: true };
+        chat.active.messages.push(m);
+      }
+      if (typeof d.offset === 'number') {
+        if (d.offset < m.text.length) return; // 已应用过的 SSE 旧片段
+        if (d.offset > m.text.length) m.text = m.text.slice(0, d.offset);
+      }
+      m.text += d.text;
+      m.streaming = true;
+      var el = $('chatThread').querySelector('[data-mid="' + CSS.escape(m.id) + '"] .bubble');
+      if (el) el.textContent = m.text;
+      else renderChatMessages();
+      if (el) el.classList.add('cursor');
+      scrollChat(false);
+      return;
+    }
+    if (type === 'message' && id === chatActiveId() && chat.active && d.message) {
+      if (!chat.active.messages.some(function (m) { return m.id === d.message.id; })) {
+        chat.active.messages.push(d.message);
+      }
+      renderChatMessages();
+      return;
+    }
+    if (type === 'tool' && id === chatActiveId()) {
+      chat.tools.push({ title: d.title, status: d.status, allowed: d.allowed });
+      renderChatTools();
+      return;
+    }
+    if (type === 'turn_end') {
+      chat.streaming = false;
+      chat.assistantId = '';
+      refreshChatStatus();
+      loadChatSession(id === chatActiveId() ? id : chatActiveId(), true).then(function () {
+        loadChatSessions().catch(function () {});
+      });
+    }
+  }
+
+  function sendChat() {
+    var input = $('chatInput');
+    var text = input.value.trim();
+    if (!text || chat.streaming) return;
+    if (!chatActiveId()) {
+      createChatSession().then(function () { sendChat(); });
+      return;
+    }
+    input.value = '';
+    input.style.height = 'auto';
+    chat.streaming = true;
+    updateChatComposer();
+    api('/api/chat/prompt', {
+      method: 'POST',
+      body: JSON.stringify({ id: chatActiveId(), text: text })
+    }).catch(function (err) {
+      chat.streaming = false;
+      updateChatComposer();
+      toast('发送失败：' + err.message, 'err');
+      loadChatSession(chatActiveId(), true);
+    });
+  }
+
+  function createChatSession() {
+    if (chat.streaming) return Promise.reject(new Error('请先停止当前回答'));
+    return api('/api/chat/sessions', { method: 'POST', body: '{}' }).then(function (r) {
+      chat.sessions.unshift({ id: r.session.id, title: r.session.title, updatedAt: r.session.updatedAt });
+      chat.active = r.session;
+      chat.tools = [];
+      renderChatSessions();
+      renderChatMessages();
+      closeChatSide();
+      $('chatInput').focus();
+    });
+  }
+
+  function selectChatSession(id) {
+    if (id === chatActiveId()) { closeChatSide(); return; }
+    if (chat.streaming) { toast('请先停止当前回答', 'err'); return; }
+    api('/api/chat/select', { method: 'POST', body: JSON.stringify({ id: id }) })
+      .then(function () { return loadChatSession(id); })
+      .then(function () { renderChatSessions(); closeChatSide(); })
+      .catch(function (err) { toast('切换失败：' + err.message, 'err'); });
+  }
+
+  function deleteChatSession(id) {
+    if (!id) return;
+    if (chat.streaming) return toast('请先停止当前回答', 'err');
+    if (!window.confirm('删除这个问答对话？此操作不可恢复。')) return;
+    api('/api/chat/sessions/' + encodeURIComponent(id), { method: 'DELETE' })
+      .then(function () {
+        if (id === chatActiveId()) chat.active = null;
+        return loadChatSessions();
+      })
+      .then(function () { toast('对话已删除', 'ok'); })
+      .catch(function (err) { toast('删除失败：' + err.message, 'err'); });
+  }
+
+  function cancelChat() {
+    if (!chatActiveId()) return;
+    api('/api/chat/cancel', { method: 'POST', body: JSON.stringify({ id: chatActiveId() }) })
+      .catch(function (err) { toast('停止失败：' + err.message, 'err'); });
+  }
+
+  function restartChat() {
+    api('/api/chat/restart', { method: 'POST', body: '{}' })
+      .then(function (r) { chat.status = r.chat; updateChatComposer(); toast('问答进程已重连', 'ok'); })
+      .catch(function (err) { toast('重连失败：' + err.message, 'err'); refreshChatStatus(); });
+  }
+
+  function closeChatSide() {
+    $('chatSide').classList.remove('open');
+    $('chatBackdrop').classList.remove('on');
+  }
+
+  $('btnChatNew').addEventListener('click', function () {
+    createChatSession().catch(function (err) { toast(err.message, 'err'); });
+  });
+  $('btnChatSend').addEventListener('click', sendChat);
+  $('btnChatStop').addEventListener('click', cancelChat);
+  $('btnChatReconnect').addEventListener('click', restartChat);
+  $('btnChatMenu').addEventListener('click', function () {
+    $('chatSide').classList.add('open');
+    $('chatBackdrop').classList.add('on');
+  });
+  $('chatBackdrop').addEventListener('click', closeChatSide);
+  $('chatInput').addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      sendChat();
+    }
+  });
+  $('chatInput').addEventListener('input', function () {
+    this.style.height = 'auto';
+    this.style.height = Math.min(180, Math.max(44, this.scrollHeight)) + 'px';
+  });
+
   /* ---------------- 启动 ---------------- */
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
     b.addEventListener('click', function () { switchTab(b.dataset.tab); });
@@ -1151,7 +1736,7 @@
     loadRules().catch(function () {});
     loadCredit().catch(function () {});
     loadPcSession().catch(function () {});
-    loadTerminal();
+    initChat().catch(function () {});
     if (upgradingRunning(s)) startPolling();
     setInterval(function () {
       if (state.pollTimer) return;
@@ -1159,7 +1744,7 @@
     }, 10000);
   }).catch(function () {
     setOnline(false, '管理服务未响应');
-    loadTerminal();
+    initChat().catch(function () {});
   });
 })();
 </script>
