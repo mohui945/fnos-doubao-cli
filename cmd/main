@@ -243,6 +243,18 @@ stop_process() {
         rm -f "${PID_FILE}"
     fi
 
+    # 问答 ACP 进程：优先按 PID 文件停止，避免主服务异常退出后残留
+    for pidfile in "${TRIM_PKGVAR}"/chat-*.pid; do
+        [ -f "${pidfile}" ] || continue
+        chat_pid=$(head -n 1 "${pidfile}" 2>/dev/null | tr -d '[:space:]')
+        if [ -n "${chat_pid}" ] && kill -0 "${chat_pid}" 2>/dev/null; then
+            kill -TERM "${chat_pid}" 2>/dev/null
+            sleep 1
+            kill -KILL "${chat_pid}" 2>/dev/null
+        fi
+        rm -f "${pidfile}" 2>/dev/null
+    done
+
     # 兜底：服务异常退出时 ttyd 可能残留
     pkill -f "${TRIM_PKGVAR}/ttyd.sock" 2>/dev/null
     pkill -f "${SOCK_PATH}" 2>/dev/null

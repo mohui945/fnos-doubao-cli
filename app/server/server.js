@@ -16,9 +16,11 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn, execFile, execSync, execFileSync } = require('child_process');
+const { spawn, execFile, execSync, execFileSync, spawn: spawnProcess } = require('child_process');
 const https = require('https');
 const dns = require('dns');
+const { ChatBroker } = require('./chat-broker');
+const { patchRuntime } = require('./runtime-patch');
 
 /* 这台 NAS 的 IPv6 出口不通，而 DNS 常把一堆 IPv6 地址排在 IPv4 前面。
  * Node 会按返回顺序只连第一个地址，于是 https 请求一直挂到超时——
@@ -1037,6 +1039,22 @@ function workdirOrTmp() {
   return '/tmp';
 }
 
+/* ---------- 独立问答（ACP 常驻进程） ---------- */
+
+const chatBroker = new ChatBroker({
+  appDest: APP_DEST,
+  appVar: APP_VAR,
+  log,
+  identity: () => serviceIdentity(),
+  runtimeDir: () => activeRuntime(),
+  permissionMode: () => permissionMode(),
+});
+
+function chatStatus() {
+  chatBroker.syncIdentity();
+  return chatBroker.status();
+}
+
 function serviceArgv(extra, mode) {
   const bin = doubaoBin();
   // mode 既可以是 'root'/'user'，也可以直接传身份对象，便于跨身份探测
@@ -1983,12 +2001,17 @@ async function runUpgrade() {
     upgrade.percent = 98;
     upgrade.message = '正在重启终端与后台服务';
     await restartTtyd();
-    // 运行时换了新版本，后台服务要重启才会用上新二进制
+    // 运行时换了新版本，后台服务与问答进程都要重启才会用上新二进制
     try {
       await serviceStop();
       if (keepaliveEnabled()) await serviceStart();
     } catch (err) {
       log(`升级后重启服务任务失败：${err.message}`);
+    }
+    try {
+      await chatBroker.restart();
+    } catch (err) {
+      log(`升级后重启问答进程失败：${err.message}`);
     }
 
     upgrade.state = 'done';
@@ -2003,6 +2026,50 @@ async function runUpgrade() {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
     upgrading = false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 在线包运行时预置（仅精简安装包需要）                                 */
+/* ------------------------------------------------------------------ */
+
+let provisionStarted = false;
+let provisionPoll = null;
+function provisionRuntimeIfNeeded() {
+  const script = path.join(APP_DEST, 'bin', 'provision-runtime.sh');
+  if (!fs.existsSync(script) || fs.existsSync(path.join(RUNTIME_BUNDLED, 'doubao'))) return;
+  const currentManifest = readJson(path.join(RUNTIME_CURRENT, 'manifest.json'));
+  if (currentManifest && currentManifest.version === '2.40.2') return;
+  if (provisionStarted) return;
+  provisionStarted = true;
+  try {
+    const out = fs.openSync(path.join(APP_VAR, 'runtime-provision.log'), 'a');
+    const child = spawnProcess('/bin/bash', [script], {
+      cwd: APP_VAR,
+      env: { ...process.env, TRIM_APPDEST: APP_DEST, TRIM_PKGVAR: APP_VAR },
+      detached: true,
+      stdio: ['ignore', out, out],
+    });
+    fs.closeSync(out);
+    child.unref();
+    log('已启动后台运行时下载（在线安装包）');
+  } catch (err) {
+    provisionStarted = false;
+    log(`运行时下载启动失败：${err.message}`);
+    return;
+  }
+  if (!provisionPoll) {
+    provisionPoll = setInterval(() => {
+      const version = versionOf(RUNTIME_CURRENT);
+      if (version !== '2.40.2') return;
+      clearInterval(provisionPoll);
+      provisionPoll = null;
+      provisionStarted = false;
+      log('后台运行时已就绪，准备应用补丁并重启问答进程');
+      try { patchRuntime(RUNTIME_CURRENT, { chat: false }); } catch (_) { /* 问答启动时严格校验 */ }
+      chatBroker.restart().catch((err) => log(`运行时就绪后问答重启失败：${err.message}`));
+    }, 10000);
+    provisionPoll.unref();
   }
 }
 
@@ -2087,6 +2154,7 @@ async function handleApi(req, res, apiPath) {
       latestIsNew: !!upstream.version && cmpVer(upstream.version, runtimeInfo().activeVersion) > 0,
       upgrade,
       service: serviceView(),
+      chat: chatStatus(),
       node: process.version,
     });
   }
@@ -2180,6 +2248,9 @@ async function handleApi(req, res, apiPath) {
 
       // 身份或目录变了：后台服务任务要按新身份/新目录重建（旧身份要先停）
       restartServiceForSettings(prevMode).catch(() => {});
+      if (body.mode !== undefined && body.mode !== prevMode) {
+        chatBroker.restart().catch(() => {});
+      }
     }
     return sendJson(res, 200, { ok: true, ...next });
   }
@@ -2223,6 +2294,81 @@ async function handleApi(req, res, apiPath) {
     const applied = applyRules(body.rules);
     log(`规则已更新：${applied.written ? applied.file : '已清空并移除区块'}`);
     return sendJson(res, 200, { ok: true, ...rulesState() });
+  }
+
+  if (apiPath === '/api/chat/status' && method === 'GET') {
+    return sendJson(res, 200, { ok: true, chat: chatStatus() });
+  }
+
+  if (apiPath === '/api/chat/sessions' && method === 'GET') {
+    chatBroker.syncIdentity();
+    return sendJson(res, 200, {
+      ok: true,
+      activeId: chatBroker.store.activeId,
+      sessions: chatBroker.listSessions(),
+    });
+  }
+
+  if (apiPath === '/api/chat/sessions' && method === 'POST') {
+    chatBroker.syncIdentity();
+    const body = await readBody(req);
+    const s = chatBroker.createSession(body.title);
+    return sendJson(res, 200, { ok: true, session: chatBroker.publicSession(s, true) });
+  }
+
+  if (apiPath === '/api/chat/events' && method === 'GET') {
+    chatBroker.syncIdentity();
+    const url = new URL(req.url, 'http://localhost');
+    const queryAfter = parseInt(url.searchParams.get('after') || '0', 10) || 0;
+    const headerAfter = parseInt(req.headers['last-event-id'] || '0', 10) || 0;
+    return chatBroker.subscribe(req, res, Math.max(0, queryAfter, headerAfter));
+  }
+
+  const chatSessionMatch = apiPath.match(/^\/api\/chat\/sessions\/([a-zA-Z0-9_-]{1,128})$/);
+  if (chatSessionMatch) {
+    chatBroker.syncIdentity();
+    const id = chatSessionMatch[1];
+    if (method === 'GET') {
+      const s = chatBroker.getSession(id);
+      if (!s) return sendJson(res, 404, { ok: false, error: '会话不存在' });
+      return sendJson(res, 200, { ok: true, session: chatBroker.publicSession(s, true) });
+    }
+    if (method === 'DELETE') {
+      await chatBroker.removeSession(id);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (method === 'PATCH') {
+      const body = await readBody(req);
+      chatBroker.renameSession(id, body.title);
+      return sendJson(res, 200, { ok: true });
+    }
+  }
+
+  if (apiPath === '/api/chat/select' && method === 'POST') {
+    chatBroker.syncIdentity();
+    const body = await readBody(req);
+    const session = await chatBroker.selectSession(String(body.id || ''));
+    return sendJson(res, 200, { ok: true, session });
+  }
+
+  if (apiPath === '/api/chat/prompt' && method === 'POST') {
+    chatBroker.syncIdentity();
+    const body = await readBody(req, 512 * 1024);
+    await chatBroker.prompt(String(body.id || ''), body.text);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (apiPath === '/api/chat/cancel' && method === 'POST') {
+    chatBroker.syncIdentity();
+    const body = await readBody(req);
+    await chatBroker.cancel(String(body.id || ''));
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (apiPath === '/api/chat/restart' && method === 'POST') {
+    chatBroker.syncIdentity();
+    const st = await chatBroker.restart();
+    return sendJson(res, 200, { ok: true, chat: st });
   }
 
   if (apiPath === '/api/credit' && method === 'GET') {
@@ -2353,6 +2499,15 @@ server.on('upgrade', (req, socket, head) => {
   try {
     fs.mkdirSync(RUNTIME_ROOT, { recursive: true });
 
+    // 终端权限补丁：启动时幂等执行。问答补丁由 ChatBroker 在启动前单独校验，
+    // 这样旧版或结构变化不会阻止管理服务与终端启动。
+    try {
+      const patched = patchRuntime(activeRuntime(), { chat: false });
+      if (patched.changed.length) log(`运行时权限补丁已应用：${patched.changed.join(', ')}`);
+    } catch (err) {
+      log(`运行时权限补丁未应用：${err.message}`);
+    }
+
     // 首次安装时补默认值
     if (!fs.existsSync(path.join(APP_VAR, 'run-mode'))) writeSetting('run-mode', 'user');
     if (!fs.existsSync(path.join(APP_VAR, 'workdir'))) writeSetting('workdir', '/vol1');
@@ -2400,6 +2555,7 @@ server.on('upgrade', (req, socket, head) => {
     serviceGuard().catch(() => {});
     const guardTimer = setInterval(() => {
       serviceGuard().catch(() => {});
+      chatBroker.guard().catch(() => {});
     }, 30000);
     guardTimer.unref();
     log('后台服务守护已就绪');
@@ -2407,6 +2563,12 @@ server.on('upgrade', (req, socket, head) => {
     // 上游版本：先显示上次落盘的结果，再在启动 10 秒后与每天 05:00 各查一次
     loadUpstreamCache();
     scheduleUpstreamChecks();
+
+    // 精简包：后台下载官方运行时；已有 current 时终端和问答可先沿用旧版。
+    provisionRuntimeIfNeeded();
+
+    // 问答进程常驻；旧运行时会停在“需要升级”，不影响终端。
+    chatBroker.guard().catch(() => {});
   } catch (err) {
     log(`启动失败：${err.stack || err.message}`);
     process.exitCode = 1;
@@ -2415,6 +2577,7 @@ server.on('upgrade', (req, socket, head) => {
 
 function shutdown() {
   log('收到退出信号，正在关闭');
+  try { chatBroker.stop(); } catch (_) { /* ignore */ }
   stopTtyd().finally(() => {
     try {
       fs.rmSync(SOCK_PATH, { force: true });
